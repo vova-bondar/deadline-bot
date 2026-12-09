@@ -6,8 +6,8 @@
 
 ## Этап 0. Каркас
 - [x] 1. Первый коммит в main: README (коротко о проекте), .gitignore, LICENSE (MIT). Создать dev.
-- [ ] 2. pyproject.toml (aiogram, aiosqlite, pydantic-settings, icalendar, python-dateutil; dev: pytest, pytest-asyncio, ruff), структура `src/deadline_bot/`, `tests/`.
-- [ ] 3. CI: GitHub Actions — ruff + pytest на push/PR в dev и main. ⇒ main
+- [x] 2. pyproject.toml (aiogram, aiosqlite, pydantic-settings, icalendar, python-dateutil; dev: pytest, pytest-asyncio, ruff), структура `src/deadline_bot/`, `tests/`.
+- [x] 3. CI: GitHub Actions — ruff + pytest на push/PR в dev и main. ⇒ main
 
 ## Этап 1. Модель и хранилище
 - [ ] 4. Модель `Deadline` (id, user_id, title, course, due_at, priority, source, done) и `User` (chat_id, timezone).
