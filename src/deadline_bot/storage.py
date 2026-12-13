@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -28,6 +28,10 @@ CREATE INDEX IF NOT EXISTS deadlines_user_due ON deadlines (user_id, due_at);
 """
 
 DEADLINE_COLUMNS = "id, user_id, title, course, due_at, priority, source, done"
+
+BY_DUE_AND_PRIORITY = (
+    "ORDER BY due_at, CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END"
+)
 
 
 def sqlite_path(database_url: str) -> str:
@@ -151,3 +155,27 @@ class Storage:
         cursor = await self.db.execute("DELETE FROM deadlines WHERE id = ?", (deadline_id,))
         await self.db.commit()
         return cursor.rowcount > 0
+
+    async def _pending(self, where: str, params: tuple) -> list[Deadline]:
+        cursor = await self.db.execute(
+            f"SELECT {DEADLINE_COLUMNS} FROM deadlines "
+            f"WHERE user_id = ? AND done = 0 AND {where} {BY_DUE_AND_PRIORITY}",
+            params,
+        )
+        return [row_to_deadline(row) for row in await cursor.fetchall()]
+
+    async def upcoming(self, user_id: int, now: datetime, limit: int = 10) -> list[Deadline]:
+        deadlines = await self._pending("due_at > ?", (user_id, to_db_time(now)))
+        return deadlines[:limit]
+
+    async def due_within(self, user_id: int, now: datetime, period: timedelta) -> list[Deadline]:
+        return await self._pending(
+            "due_at > ? AND due_at <= ?",
+            (user_id, to_db_time(now), to_db_time(now + period)),
+        )
+
+    async def week_ahead(self, user_id: int, now: datetime) -> list[Deadline]:
+        return await self.due_within(user_id, now, timedelta(days=7))
+
+    async def overdue(self, user_id: int, now: datetime) -> list[Deadline]:
+        return await self._pending("due_at <= ?", (user_id, to_db_time(now)))
