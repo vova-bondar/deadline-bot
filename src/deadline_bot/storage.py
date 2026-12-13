@@ -1,0 +1,153 @@
+from datetime import UTC, datetime
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+import aiosqlite
+
+from deadline_bot.models import Deadline, Priority, Source, User
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    chat_id INTEGER PRIMARY KEY,
+    timezone TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deadlines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    course TEXT,
+    due_at TEXT NOT NULL,
+    priority TEXT NOT NULL,
+    source TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS deadlines_user_due ON deadlines (user_id, due_at);
+"""
+
+DEADLINE_COLUMNS = "id, user_id, title, course, due_at, priority, source, done"
+
+
+def sqlite_path(database_url: str) -> str:
+    prefix = "sqlite:///"
+    if not database_url.startswith(prefix):
+        raise ValueError(f"not a sqlite url: {database_url}")
+    return database_url.removeprefix(prefix) or ":memory:"
+
+
+def to_db_time(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat()
+
+
+def row_to_deadline(row: aiosqlite.Row) -> Deadline:
+    return Deadline(
+        id=row["id"],
+        user_id=row["user_id"],
+        title=row["title"],
+        course=row["course"],
+        due_at=datetime.fromisoformat(row["due_at"]),
+        priority=Priority(row["priority"]),
+        source=Source(row["source"]),
+        done=bool(row["done"]),
+    )
+
+
+class Storage:
+    def __init__(self, path: str | Path) -> None:
+        self.path = str(path)
+        self._db: aiosqlite.Connection | None = None
+
+    async def __aenter__(self) -> Self:
+        self._db = await aiosqlite.connect(self.path)
+        self._db.row_factory = aiosqlite.Row
+        await self._db.execute("PRAGMA foreign_keys = ON")
+        await self._db.executescript(SCHEMA)
+        await self._db.commit()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if self._db is not None:
+            await self._db.close()
+            self._db = None
+
+    @property
+    def db(self) -> aiosqlite.Connection:
+        if self._db is None:
+            raise RuntimeError("storage is not opened")
+        return self._db
+
+    async def save_user(self, user: User) -> None:
+        await self.db.execute(
+            "INSERT INTO users (chat_id, timezone) VALUES (?, ?) "
+            "ON CONFLICT (chat_id) DO UPDATE SET timezone = excluded.timezone",
+            (user.chat_id, user.timezone),
+        )
+        await self.db.commit()
+
+    async def get_user(self, chat_id: int) -> User | None:
+        cursor = await self.db.execute(
+            "SELECT chat_id, timezone FROM users WHERE chat_id = ?", (chat_id,)
+        )
+        row = await cursor.fetchone()
+        return User(chat_id=row["chat_id"], timezone=row["timezone"]) if row else None
+
+    async def add_deadline(self, deadline: Deadline) -> Deadline:
+        cursor = await self.db.execute(
+            "INSERT INTO deadlines (user_id, title, course, due_at, priority, source, done) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                deadline.user_id,
+                deadline.title,
+                deadline.course,
+                to_db_time(deadline.due_at),
+                deadline.priority,
+                deadline.source,
+                deadline.done,
+            ),
+        )
+        await self.db.commit()
+        deadline.id = cursor.lastrowid
+        return deadline
+
+    async def get_deadline(self, deadline_id: int) -> Deadline | None:
+        cursor = await self.db.execute(
+            f"SELECT {DEADLINE_COLUMNS} FROM deadlines WHERE id = ?", (deadline_id,)
+        )
+        row = await cursor.fetchone()
+        return row_to_deadline(row) if row else None
+
+    async def user_deadlines(self, user_id: int) -> list[Deadline]:
+        cursor = await self.db.execute(
+            f"SELECT {DEADLINE_COLUMNS} FROM deadlines WHERE user_id = ? ORDER BY due_at",
+            (user_id,),
+        )
+        return [row_to_deadline(row) for row in await cursor.fetchall()]
+
+    async def update_deadline(self, deadline: Deadline) -> None:
+        if deadline.id is None:
+            raise ValueError("deadline is not saved yet")
+        await self.db.execute(
+            "UPDATE deadlines SET title = ?, course = ?, due_at = ?, priority = ?, done = ? "
+            "WHERE id = ?",
+            (
+                deadline.title,
+                deadline.course,
+                to_db_time(deadline.due_at),
+                deadline.priority,
+                deadline.done,
+                deadline.id,
+            ),
+        )
+        await self.db.commit()
+
+    async def delete_deadline(self, deadline_id: int) -> bool:
+        cursor = await self.db.execute("DELETE FROM deadlines WHERE id = ?", (deadline_id,))
+        await self.db.commit()
+        return cursor.rowcount > 0

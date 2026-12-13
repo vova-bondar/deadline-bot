@@ -12,7 +12,7 @@
 ## Этап 1. Модель и хранилище
 - [x] 4. Модель `Deadline` (id, user_id, title, course, due_at, priority, source, done) и `User` (chat_id, timezone).
 - [x] 5. Настройки через pydantic-settings: BOT_TOKEN, DATABASE_URL, TZ по умолчанию Europe/Moscow.
-- [ ] 6. SQLite-хранилище: схема, миграция при старте, CRUD для дедлайнов, тесты на временной БД.
+- [x] 6. SQLite-хранилище: схема, миграция при старте, CRUD для дедлайнов, тесты на временной БД.
 - [ ] 7. Выборки: ближайшие, на неделю, просроченные; сортировка по сроку и приоритету. ⇒ main
 
 ## Этап 2. Ручной ввод (feature/commands)
