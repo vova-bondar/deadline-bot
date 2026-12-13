@@ -10,10 +10,10 @@
 - [x] 3. CI: GitHub Actions — ruff + pytest на push/PR в dev и main. ⇒ main
 
 ## Этап 1. Модель и хранилище
-- [ ] 4. Модель `Deadline` (id, user_id, title, course, due_at, priority, source, done) и `User` (chat_id, timezone).
-- [ ] 5. Настройки через pydantic-settings: BOT_TOKEN, DATABASE_URL, TZ по умолчанию Europe/Moscow.
-- [ ] 6. SQLite-хранилище: схема, миграция при старте, CRUD для дедлайнов, тесты на временной БД.
-- [ ] 7. Выборки: ближайшие, на неделю, просроченные; сортировка по сроку и приоритету. ⇒ main
+- [x] 4. Модель `Deadline` (id, user_id, title, course, due_at, priority, source, done) и `User` (chat_id, timezone).
+- [x] 5. Настройки через pydantic-settings: BOT_TOKEN, DATABASE_URL, TZ по умолчанию Europe/Moscow.
+- [x] 6. SQLite-хранилище: схема, миграция при старте, CRUD для дедлайнов, тесты на временной БД.
+- [x] 7. Выборки: ближайшие, на неделю, просроченные; сортировка по сроку и приоритету. ⇒ main
 
 ## Этап 2. Ручной ввод (feature/commands)
 - [ ] 8. Парсер даты и времени на русском: «25.12 18:00», «завтра 10:00», «через 3 дня», «пт 23:59» + тесты.
