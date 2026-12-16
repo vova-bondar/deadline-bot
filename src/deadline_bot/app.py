@@ -1,11 +1,12 @@
 import asyncio
 import logging
+from datetime import UTC, datetime
 
 from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand
 
 from deadline_bot.config import Settings
-from deadline_bot.handlers import router
+from deadline_bot.handlers import Clock, router
 from deadline_bot.storage import Storage, sqlite_path
 
 BOT_COMMANDS = [
@@ -16,8 +17,12 @@ BOT_COMMANDS = [
 ]
 
 
-def build_dispatcher(storage: Storage, settings: Settings) -> Dispatcher:
-    dispatcher = Dispatcher(db=storage, settings=settings)
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def build_dispatcher(storage: Storage, settings: Settings, clock: Clock = utc_now) -> Dispatcher:
+    dispatcher = Dispatcher(db=storage, settings=settings, clock=clock)
     dispatcher.include_router(router)
     return dispatcher
 
