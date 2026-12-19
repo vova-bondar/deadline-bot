@@ -4,9 +4,20 @@ from aiogram.filters import CommandObject
 
 from deadline_bot.app import build_dispatcher
 from deadline_bot.config import Settings
-from deadline_bot.handlers import add, delete, done, edit, help_command, list_command, start, week
+from deadline_bot.handlers import (
+    DeadlineAction,
+    add,
+    deadline_button,
+    delete,
+    done,
+    edit,
+    help_command,
+    list_command,
+    start,
+    week,
+)
 from deadline_bot.models import Deadline, Priority, User
-from tests.fakes import FakeChat, FakeMessage
+from tests.fakes import FakeCallback, FakeChat, FakeMessage
 
 SETTINGS = Settings(_env_file=None, tz="Asia/Yekaterinburg")
 
@@ -138,3 +149,32 @@ async def test_edit_moves_due(storage):
     )
     assert (await storage.get_deadline(deadline.id)).priority is Priority.HIGH
     assert message.answers[0].startswith("Обновил")
+
+
+async def test_add_reply_has_buttons(storage):
+    message = FakeMessage("/add")
+    await add(message, add_command("Лаба | завтра"), db=storage, settings=SETTINGS, clock=clock)
+    [deadline] = await storage.user_deadlines(1)
+    buttons = message.markups[0].inline_keyboard[0]
+    assert [button.text for button in buttons] == ["Готово", "Удалить"]
+    assert buttons[0].callback_data == f"deadline:done:{deadline.id}"
+
+
+async def test_done_button(storage):
+    deadline = await saved(storage)
+    callback = FakeCallback()
+    await deadline_button(
+        callback, DeadlineAction(action="done", deadline_id=deadline.id), db=storage
+    )
+    assert (await storage.get_deadline(deadline.id)).done
+    assert callback.message.text.startswith("Отметил")
+    assert callback.answered
+
+
+async def test_delete_button(storage):
+    deadline = await saved(storage)
+    callback = FakeCallback()
+    await deadline_button(
+        callback, DeadlineAction(action="delete", deadline_id=deadline.id), db=storage
+    )
+    assert await storage.get_deadline(deadline.id) is None

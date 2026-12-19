@@ -1,9 +1,10 @@
 from collections.abc import Callable
 from datetime import datetime
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import Message
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from deadline_bot.commands import ADD_USAGE, CommandError, parse_add, parse_edit, parse_id
 from deadline_bot.config import Settings
@@ -14,6 +15,22 @@ from deadline_bot.storage import Storage
 Clock = Callable[[], datetime]
 
 router = Router()
+
+
+class DeadlineAction(CallbackData, prefix="deadline"):
+    action: str
+    deadline_id: int
+
+
+def deadline_keyboard(deadline_id: int) -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(
+            text=text, callback_data=DeadlineAction(action=action, deadline_id=deadline_id).pack()
+        )
+        for text, action in (("Готово", "done"), ("Удалить", "delete"))
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[buttons])
+
 
 HELP_TEXT = (
     "Я слежу за учебными дедлайнами и напоминаю о них заранее.\n\n"
@@ -67,7 +84,10 @@ async def add(
             course=parsed.course,
         )
     )
-    await message.answer("Записал:\n" + format_deadline(deadline, user.tz, now))
+    await message.answer(
+        "Записал:\n" + format_deadline(deadline, user.tz, now),
+        reply_markup=deadline_keyboard(deadline.id),
+    )
 
 
 @router.message(Command("list"))
@@ -98,27 +118,38 @@ async def own_deadline(db: Storage, chat_id: int, args: str | None) -> Deadline:
     return deadline
 
 
+async def apply_action(db: Storage, chat_id: int, action: str, args: str | None) -> str:
+    try:
+        deadline = await own_deadline(db, chat_id, args)
+    except CommandError as error:
+        return str(error)
+    if action == "done":
+        deadline.done = True
+        await db.update_deadline(deadline)
+        return f"Отметил как сданное: {deadline.title}"
+    await db.delete_deadline(deadline.id)
+    return f"Удалил: {deadline.title}"
+
+
 @router.message(Command("done"))
 async def done(message: Message, command: CommandObject, db: Storage) -> None:
-    try:
-        deadline = await own_deadline(db, message.chat.id, command.args)
-    except CommandError as error:
-        await message.answer(str(error))
-        return
-    deadline.done = True
-    await db.update_deadline(deadline)
-    await message.answer(f"Отметил как сданное: {deadline.title}")
+    await message.answer(await apply_action(db, message.chat.id, "done", command.args))
 
 
 @router.message(Command("delete"))
 async def delete(message: Message, command: CommandObject, db: Storage) -> None:
-    try:
-        deadline = await own_deadline(db, message.chat.id, command.args)
-    except CommandError as error:
-        await message.answer(str(error))
-        return
-    await db.delete_deadline(deadline.id)
-    await message.answer(f"Удалил: {deadline.title}")
+    await message.answer(await apply_action(db, message.chat.id, "delete", command.args))
+
+
+@router.callback_query(DeadlineAction.filter(F.action.in_({"done", "delete"})))
+async def deadline_button(
+    callback: CallbackQuery, callback_data: DeadlineAction, db: Storage
+) -> None:
+    text = await apply_action(
+        db, callback.message.chat.id, callback_data.action, str(callback_data.deadline_id)
+    )
+    await callback.message.edit_text(text)
+    await callback.answer()
 
 
 @router.message(Command("edit"))
