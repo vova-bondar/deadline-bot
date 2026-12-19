@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from deadline_bot.commands import CommandError, parse_add
+from deadline_bot.commands import CommandError, parse_add, parse_edit, parse_id
 from deadline_bot.models import Priority
 
 MSK = ZoneInfo("Europe/Moscow")
@@ -50,3 +50,27 @@ def test_empty_priority_with_course():
 def test_errors(args, message):
     with pytest.raises(CommandError, match=message):
         parse_add(args, NOW)
+
+
+def test_parse_id():
+    assert parse_id(" 12 ") == 12
+    assert parse_id("#5") == 5
+    with pytest.raises(CommandError):
+        parse_id("пять")
+
+
+def test_parse_edit_due():
+    command = parse_edit("3 срок завтра 18:00", NOW)
+    assert command.deadline_id == 3
+    assert command.due_at == datetime(2026, 12, 15, 18, 0, tzinfo=MSK)
+    assert command.priority is None
+
+
+def test_parse_edit_priority():
+    assert parse_edit("3 приоритет высокий", NOW).priority is Priority.HIGH
+
+
+@pytest.mark.parametrize("args", ["", "3", "3 срок", "3 цвет красный", "x срок завтра"])
+def test_parse_edit_errors(args):
+    with pytest.raises(CommandError):
+        parse_edit(args, NOW)

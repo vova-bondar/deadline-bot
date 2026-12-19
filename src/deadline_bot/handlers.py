@@ -5,7 +5,7 @@ from aiogram import Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import Message
 
-from deadline_bot.commands import ADD_USAGE, CommandError, parse_add
+from deadline_bot.commands import ADD_USAGE, CommandError, parse_add, parse_edit, parse_id
 from deadline_bot.config import Settings
 from deadline_bot.formatting import format_deadline, format_list
 from deadline_bot.models import Deadline, User
@@ -20,6 +20,9 @@ HELP_TEXT = (
     "/add — добавить дедлайн\n"
     "/list — ближайшие дедлайны\n"
     "/week — что сдавать на этой неделе\n"
+    "/done 3 — отметить дедлайн №3 сданным\n"
+    "/delete 3 — удалить дедлайн №3\n"
+    "/edit 3 срок пт 18:00 — перенести срок\n"
     "/help — эта подсказка\n\n" + ADD_USAGE
 )
 
@@ -86,3 +89,54 @@ async def week(message: Message, db: Storage, settings: Settings, clock: Clock) 
     now = clock()
     deadlines = await db.week_ahead(user.chat_id, now)
     await message.answer(format_list("На ближайшие 7 дней", deadlines, user.tz, now))
+
+
+async def own_deadline(db: Storage, chat_id: int, args: str | None) -> Deadline:
+    deadline = await db.get_deadline(parse_id(args or ""))
+    if deadline is None or deadline.user_id != chat_id:
+        raise CommandError("Такого дедлайна нет, номера можно посмотреть в /list.")
+    return deadline
+
+
+@router.message(Command("done"))
+async def done(message: Message, command: CommandObject, db: Storage) -> None:
+    try:
+        deadline = await own_deadline(db, message.chat.id, command.args)
+    except CommandError as error:
+        await message.answer(str(error))
+        return
+    deadline.done = True
+    await db.update_deadline(deadline)
+    await message.answer(f"Отметил как сданное: {deadline.title}")
+
+
+@router.message(Command("delete"))
+async def delete(message: Message, command: CommandObject, db: Storage) -> None:
+    try:
+        deadline = await own_deadline(db, message.chat.id, command.args)
+    except CommandError as error:
+        await message.answer(str(error))
+        return
+    await db.delete_deadline(deadline.id)
+    await message.answer(f"Удалил: {deadline.title}")
+
+
+@router.message(Command("edit"))
+async def edit(
+    message: Message, command: CommandObject, db: Storage, settings: Settings, clock: Clock
+) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    now = clock().astimezone(user.tz)
+    try:
+        changes = parse_edit(command.args or "", now)
+        deadline = await own_deadline(db, user.chat_id, str(changes.deadline_id))
+    except CommandError as error:
+        await message.answer(str(error))
+        return
+
+    if changes.due_at is not None:
+        deadline.due_at = changes.due_at
+    if changes.priority is not None:
+        deadline.priority = changes.priority
+    await db.update_deadline(deadline)
+    await message.answer("Обновил:\n" + format_deadline(deadline, user.tz, now))

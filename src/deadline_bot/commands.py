@@ -69,3 +69,42 @@ def parse_priority(text: str) -> Priority:
         raise CommandError(
             f"Не знаю приоритет «{text}». Можно: низкий, обычный, высокий."
         ) from None
+
+
+EDIT_USAGE = (
+    "Формат: /edit номер срок <новый срок> или /edit номер приоритет <приоритет>\n"
+    "Пример: /edit 3 срок пт 18:00"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class EditCommand:
+    deadline_id: int
+    due_at: datetime | None = None
+    priority: Priority | None = None
+
+
+def parse_id(args: str) -> int:
+    text = args.strip().lstrip("#")
+    if not text.isdigit():
+        raise CommandError("Нужен номер дедлайна из /list, например: /done 3")
+    return int(text)
+
+
+def parse_edit(args: str, now: datetime) -> EditCommand:
+    parts = args.split(maxsplit=2)
+    if len(parts) < 3:
+        raise CommandError(EDIT_USAGE)
+    number, field, value = parts
+    deadline_id = parse_id(number)
+
+    match field.lower():
+        case "срок":
+            try:
+                due_at = parse_due(value, now)
+            except DateParseError as error:
+                raise CommandError(f"Не понял срок «{value}»: {error}.") from error
+            return EditCommand(deadline_id, due_at=due_at)
+        case "приоритет":
+            return EditCommand(deadline_id, priority=parse_priority(value))
+    raise CommandError(EDIT_USAGE)

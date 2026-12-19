@@ -4,8 +4,8 @@ from aiogram.filters import CommandObject
 
 from deadline_bot.app import build_dispatcher
 from deadline_bot.config import Settings
-from deadline_bot.handlers import add, help_command, list_command, start, week
-from deadline_bot.models import Deadline, Priority
+from deadline_bot.handlers import add, delete, done, edit, help_command, list_command, start, week
+from deadline_bot.models import Deadline, Priority, User
 from tests.fakes import FakeChat, FakeMessage
 
 SETTINGS = Settings(_env_file=None, tz="Asia/Yekaterinburg")
@@ -92,3 +92,49 @@ async def test_week_skips_far_deadlines(storage):
     await week(message, db=storage, settings=SETTINGS, clock=clock)
     assert "Скоро" in message.answers[0]
     assert "Потом" not in message.answers[0]
+
+
+def args(command: str, value: str | None) -> CommandObject:
+    return CommandObject(prefix="/", command=command, args=value)
+
+
+async def saved(storage, user_id: int = 1) -> Deadline:
+    deadline = Deadline(user_id=user_id, title="Лаба", due_at=NOW + timedelta(days=2))
+    return await storage.add_deadline(deadline)
+
+
+async def test_done_marks_deadline(storage):
+    deadline = await saved(storage)
+    message = FakeMessage("/done")
+    await done(message, args("done", str(deadline.id)), db=storage)
+    assert (await storage.get_deadline(deadline.id)).done
+    assert "Лаба" in message.answers[0]
+
+
+async def test_delete_removes_deadline(storage):
+    deadline = await saved(storage)
+    await delete(FakeMessage("/delete"), args("delete", str(deadline.id)), db=storage)
+    assert await storage.get_deadline(deadline.id) is None
+
+
+async def test_cannot_touch_someone_elses_deadline(storage):
+    await storage.save_user(User(chat_id=2))
+    foreign = await saved(storage, user_id=2)
+    message = FakeMessage("/delete")
+    await delete(message, args("delete", str(foreign.id)), db=storage)
+    assert await storage.get_deadline(foreign.id) is not None
+    assert "нет" in message.answers[0]
+
+
+async def test_edit_moves_due(storage):
+    deadline = await saved(storage)
+    message = FakeMessage("/edit")
+    await edit(
+        message,
+        args("edit", f"{deadline.id} приоритет высокий"),
+        db=storage,
+        settings=SETTINGS,
+        clock=clock,
+    )
+    assert (await storage.get_deadline(deadline.id)).priority is Priority.HIGH
+    assert message.answers[0].startswith("Обновил")
