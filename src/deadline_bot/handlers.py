@@ -1,0 +1,173 @@
+from collections.abc import Callable
+from datetime import datetime
+
+from aiogram import F, Router
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from deadline_bot.commands import ADD_USAGE, CommandError, parse_add, parse_edit, parse_id
+from deadline_bot.config import Settings
+from deadline_bot.formatting import format_deadline, format_list
+from deadline_bot.models import Deadline, User
+from deadline_bot.storage import Storage
+
+Clock = Callable[[], datetime]
+
+router = Router()
+
+
+class DeadlineAction(CallbackData, prefix="deadline"):
+    action: str
+    deadline_id: int
+
+
+def deadline_keyboard(deadline_id: int) -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(
+            text=text, callback_data=DeadlineAction(action=action, deadline_id=deadline_id).pack()
+        )
+        for text, action in (("Готово", "done"), ("Удалить", "delete"))
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[buttons])
+
+
+HELP_TEXT = (
+    "Я слежу за учебными дедлайнами и напоминаю о них заранее.\n\n"
+    "/add — добавить дедлайн\n"
+    "/list — ближайшие дедлайны\n"
+    "/week — что сдавать на этой неделе\n"
+    "/done 3 — отметить дедлайн №3 сданным\n"
+    "/delete 3 — удалить дедлайн №3\n"
+    "/edit 3 срок пт 18:00 — перенести срок\n"
+    "/help — эта подсказка\n\n" + ADD_USAGE
+)
+
+
+async def ensure_user(db: Storage, chat_id: int, settings: Settings) -> User:
+    user = await db.get_user(chat_id)
+    if user is None:
+        user = User(chat_id=chat_id, timezone=settings.tz)
+        await db.save_user(user)
+    return user
+
+
+@router.message(CommandStart())
+async def start(message: Message, db: Storage, settings: Settings) -> None:
+    await ensure_user(db, message.chat.id, settings)
+    await message.answer("Привет! " + HELP_TEXT)
+
+
+@router.message(Command("help"))
+async def help_command(message: Message) -> None:
+    await message.answer(HELP_TEXT)
+
+
+@router.message(Command("add"))
+async def add(
+    message: Message, command: CommandObject, db: Storage, settings: Settings, clock: Clock
+) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    now = clock().astimezone(user.tz)
+    try:
+        parsed = parse_add(command.args or "", now)
+    except CommandError as error:
+        await message.answer(str(error))
+        return
+
+    deadline = await db.add_deadline(
+        Deadline(
+            user_id=user.chat_id,
+            title=parsed.title,
+            due_at=parsed.due_at,
+            priority=parsed.priority,
+            course=parsed.course,
+        )
+    )
+    await message.answer(
+        "Записал:\n" + format_deadline(deadline, user.tz, now),
+        reply_markup=deadline_keyboard(deadline.id),
+    )
+
+
+@router.message(Command("list"))
+async def list_command(message: Message, db: Storage, settings: Settings, clock: Clock) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    now = clock()
+    overdue = await db.overdue(user.chat_id, now)
+    upcoming = await db.upcoming(user.chat_id, now)
+
+    parts = [format_list("Ближайшие дедлайны", upcoming, user.tz, now)]
+    if overdue:
+        parts.append(format_list("Просрочено", overdue, user.tz, now))
+    await message.answer("\n\n".join(parts))
+
+
+@router.message(Command("week"))
+async def week(message: Message, db: Storage, settings: Settings, clock: Clock) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    now = clock()
+    deadlines = await db.week_ahead(user.chat_id, now)
+    await message.answer(format_list("На ближайшие 7 дней", deadlines, user.tz, now))
+
+
+async def own_deadline(db: Storage, chat_id: int, args: str | None) -> Deadline:
+    deadline = await db.get_deadline(parse_id(args or ""))
+    if deadline is None or deadline.user_id != chat_id:
+        raise CommandError("Такого дедлайна нет, номера можно посмотреть в /list.")
+    return deadline
+
+
+async def apply_action(db: Storage, chat_id: int, action: str, args: str | None) -> str:
+    try:
+        deadline = await own_deadline(db, chat_id, args)
+    except CommandError as error:
+        return str(error)
+    if action == "done":
+        deadline.done = True
+        await db.update_deadline(deadline)
+        return f"Отметил как сданное: {deadline.title}"
+    await db.delete_deadline(deadline.id)
+    return f"Удалил: {deadline.title}"
+
+
+@router.message(Command("done"))
+async def done(message: Message, command: CommandObject, db: Storage) -> None:
+    await message.answer(await apply_action(db, message.chat.id, "done", command.args))
+
+
+@router.message(Command("delete"))
+async def delete(message: Message, command: CommandObject, db: Storage) -> None:
+    await message.answer(await apply_action(db, message.chat.id, "delete", command.args))
+
+
+@router.callback_query(DeadlineAction.filter(F.action.in_({"done", "delete"})))
+async def deadline_button(
+    callback: CallbackQuery, callback_data: DeadlineAction, db: Storage
+) -> None:
+    text = await apply_action(
+        db, callback.message.chat.id, callback_data.action, str(callback_data.deadline_id)
+    )
+    await callback.message.edit_text(text)
+    await callback.answer()
+
+
+@router.message(Command("edit"))
+async def edit(
+    message: Message, command: CommandObject, db: Storage, settings: Settings, clock: Clock
+) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    now = clock().astimezone(user.tz)
+    try:
+        changes = parse_edit(command.args or "", now)
+        deadline = await own_deadline(db, user.chat_id, str(changes.deadline_id))
+    except CommandError as error:
+        await message.answer(str(error))
+        return
+
+    if changes.due_at is not None:
+        deadline.due_at = changes.due_at
+    if changes.priority is not None:
+        deadline.priority = changes.priority
+    await db.update_deadline(deadline)
+    await message.answer("Обновил:\n" + format_deadline(deadline, user.tz, now))
