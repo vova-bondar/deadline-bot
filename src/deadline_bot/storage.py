@@ -25,6 +25,14 @@ CREATE TABLE IF NOT EXISTS deadlines (
 );
 
 CREATE INDEX IF NOT EXISTS deadlines_user_due ON deadlines (user_id, due_at);
+
+CREATE TABLE IF NOT EXISTS sent_reminders (
+    deadline_id INTEGER NOT NULL REFERENCES deadlines(id) ON DELETE CASCADE,
+    offset_seconds INTEGER NOT NULL,
+    due_at TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    PRIMARY KEY (deadline_id, offset_seconds, due_at)
+);
 """
 
 DEADLINE_COLUMNS = "id, user_id, title, course, due_at, priority, source, done"
@@ -179,3 +187,32 @@ class Storage:
 
     async def overdue(self, user_id: int, now: datetime) -> list[Deadline]:
         return await self._pending("due_at <= ?", (user_id, to_db_time(now)))
+
+    async def reminder_candidates(self, now: datetime, horizon: timedelta) -> list[Deadline]:
+        cursor = await self.db.execute(
+            f"SELECT {DEADLINE_COLUMNS} FROM deadlines "
+            "WHERE done = 0 AND due_at > ? AND due_at <= ? ORDER BY due_at",
+            (to_db_time(now), to_db_time(now + horizon)),
+        )
+        return [row_to_deadline(row) for row in await cursor.fetchall()]
+
+    async def was_reminded(self, deadline: Deadline, offset: timedelta) -> bool:
+        cursor = await self.db.execute(
+            "SELECT 1 FROM sent_reminders "
+            "WHERE deadline_id = ? AND offset_seconds = ? AND due_at = ?",
+            (deadline.id, int(offset.total_seconds()), to_db_time(deadline.due_at)),
+        )
+        return await cursor.fetchone() is not None
+
+    async def mark_reminded(self, deadline: Deadline, offset: timedelta, sent_at: datetime) -> None:
+        await self.db.execute(
+            "INSERT OR IGNORE INTO sent_reminders (deadline_id, offset_seconds, due_at, sent_at) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                deadline.id,
+                int(offset.total_seconds()),
+                to_db_time(deadline.due_at),
+                to_db_time(sent_at),
+            ),
+        )
+        await self.db.commit()
