@@ -7,6 +7,7 @@ from aiogram.types import BotCommand
 
 from deadline_bot.config import Settings
 from deadline_bot.handlers import Clock, router
+from deadline_bot.scheduler import run_reminders
 from deadline_bot.storage import Storage, sqlite_path
 
 BOT_COMMANDS = [
@@ -32,7 +33,15 @@ async def run(settings: Settings) -> None:
     async with Storage(sqlite_path(settings.database_url)) as storage:
         dispatcher = build_dispatcher(storage, settings)
         await bot.set_my_commands(BOT_COMMANDS)
-        await dispatcher.start_polling(bot)
+
+        async def send(chat_id: int, text: str) -> None:
+            await bot.send_message(chat_id, text)
+
+        reminders = asyncio.create_task(run_reminders(storage, send, utc_now))
+        try:
+            await dispatcher.start_polling(bot)
+        finally:
+            reminders.cancel()
 
 
 def main() -> None:
