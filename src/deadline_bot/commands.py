@@ -1,7 +1,7 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 
-from deadline_bot.dates import DateParseError, parse_due
+from deadline_bot.dates import DateParseError, parse_due, parse_time
 from deadline_bot.models import Priority
 
 ADD_USAGE = (
@@ -108,3 +108,19 @@ def parse_edit(args: str, now: datetime) -> EditCommand:
         case "приоритет":
             return EditCommand(deadline_id, priority=parse_priority(value))
     raise CommandError(EDIT_USAGE)
+
+
+MORNING_OFF = {"выкл", "нет", "off"}
+
+
+def parse_morning(args: str) -> time | None:
+    text = args.strip().lower()
+    if text in MORNING_OFF:
+        return None
+    try:
+        clock = parse_time(text)
+    except DateParseError as error:
+        raise CommandError(str(error)) from error
+    if clock is None:
+        raise CommandError("Формат: /morning 8:30 или /morning выкл")
+    return clock

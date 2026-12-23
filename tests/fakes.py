@@ -34,3 +34,14 @@ class FakeCallback:
 
     async def answer(self, *args, **kwargs) -> None:
         self.answered = True
+
+
+class Outbox:
+    def __init__(self, fail: bool = False) -> None:
+        self.messages: list[tuple[int, str]] = []
+        self.fail = fail
+
+    async def __call__(self, chat_id: int, text: str) -> None:
+        if self.fail:
+            raise ConnectionError("telegram is down")
+        self.messages.append((chat_id, text))
