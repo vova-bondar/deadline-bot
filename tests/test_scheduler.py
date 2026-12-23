@@ -2,19 +2,9 @@ from datetime import UTC, datetime, timedelta
 
 from deadline_bot.models import Deadline
 from deadline_bot.scheduler import send_due_reminders
+from tests.fakes import Outbox
 
 DUE = datetime(2026, 12, 25, 20, 59, tzinfo=UTC)
-
-
-class Outbox:
-    def __init__(self, fail: bool = False) -> None:
-        self.messages: list[tuple[int, str]] = []
-        self.fail = fail
-
-    async def __call__(self, chat_id: int, text: str) -> None:
-        if self.fail:
-            raise ConnectionError("telegram is down")
-        self.messages.append((chat_id, text))
 
 
 async def add(storage, title: str = "Курсовая", due_at: datetime = DUE) -> Deadline:

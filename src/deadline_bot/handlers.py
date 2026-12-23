@@ -6,7 +6,14 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from deadline_bot.commands import ADD_USAGE, CommandError, parse_add, parse_edit, parse_id
+from deadline_bot.commands import (
+    ADD_USAGE,
+    CommandError,
+    parse_add,
+    parse_edit,
+    parse_id,
+    parse_morning,
+)
 from deadline_bot.config import Settings
 from deadline_bot.formatting import format_deadline, format_list
 from deadline_bot.models import Deadline, User
@@ -40,6 +47,7 @@ HELP_TEXT = (
     "/done 3 — отметить дедлайн №3 сданным\n"
     "/delete 3 — удалить дедлайн №3\n"
     "/edit 3 срок пт 18:00 — перенести срок\n"
+    "/morning 8:30 — время утренней сводки, /morning выкл — отключить\n"
     "/help — эта подсказка\n\n" + ADD_USAGE
 )
 
@@ -171,3 +179,22 @@ async def edit(
         deadline.priority = changes.priority
     await db.update_deadline(deadline)
     await message.answer("Обновил:\n" + format_deadline(deadline, user.tz, now))
+
+
+@router.message(Command("morning"))
+async def morning(
+    message: Message, command: CommandObject, db: Storage, settings: Settings
+) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    try:
+        user.morning_at = parse_morning(command.args or "")
+    except CommandError as error:
+        await message.answer(str(error))
+        return
+    await db.save_user(user)
+    if user.morning_at is None:
+        await message.answer("Утреннюю сводку отключил.")
+    else:
+        await message.answer(
+            f"Буду присылать сводку на неделю каждый день в {user.morning_at:%H:%M}."
+        )

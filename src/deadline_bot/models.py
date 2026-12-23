@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
@@ -19,6 +19,8 @@ class Source(StrEnum):
 class User:
     chat_id: int
     timezone: str = "Europe/Moscow"
+    morning_at: time | None = time(8, 0)
+    last_morning: date | None = None
 
     @property
     def tz(self) -> ZoneInfo:

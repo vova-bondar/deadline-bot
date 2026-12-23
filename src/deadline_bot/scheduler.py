@@ -3,6 +3,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 
+from deadline_bot.formatting import format_list
 from deadline_bot.reminders import REMINDER_OFFSETS, current_reminder, reminder_text
 from deadline_bot.storage import Storage
 
@@ -32,6 +33,28 @@ async def send_due_reminders(db: Storage, send: Send, now: datetime) -> int:
     return sent
 
 
+async def send_morning_summaries(db: Storage, send: Send, now: datetime) -> int:
+    sent = 0
+    for user in await db.users_with_morning():
+        local = now.astimezone(user.tz)
+        if local.time() < user.morning_at or user.last_morning == local.date():
+            continue
+        deadlines = await db.week_ahead(user.chat_id, now)
+        if deadlines:
+            try:
+                await send(
+                    user.chat_id,
+                    format_list("Доброе утро! На этой неделе", deadlines, user.tz, now),
+                )
+            except Exception:
+                log.exception("failed to send morning summary to %s", user.chat_id)
+                continue
+            sent += 1
+        user.last_morning = local.date()
+        await db.save_user(user)
+    return sent
+
+
 async def run_reminders(
     db: Storage,
     send: Send,
@@ -39,7 +62,9 @@ async def run_reminders(
     interval: timedelta = timedelta(minutes=1),
 ) -> None:
     while True:
-        sent = await send_due_reminders(db, send, clock())
+        now = clock()
+        sent = await send_due_reminders(db, send, now)
+        sent += await send_morning_summaries(db, send, now)
         if sent:
-            log.info("sent %d reminders", sent)
+            log.info("sent %d messages", sent)
         await asyncio.sleep(interval.total_seconds())

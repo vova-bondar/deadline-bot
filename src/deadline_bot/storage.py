@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -10,7 +10,9 @@ from deadline_bot.models import Deadline, Priority, Source, User
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     chat_id INTEGER PRIMARY KEY,
-    timezone TEXT NOT NULL
+    timezone TEXT NOT NULL,
+    morning_at TEXT DEFAULT '08:00',
+    last_morning TEXT
 );
 
 CREATE TABLE IF NOT EXISTS deadlines (
@@ -35,6 +37,10 @@ CREATE TABLE IF NOT EXISTS sent_reminders (
 );
 """
 
+USER_COLUMNS = "chat_id, timezone, morning_at, last_morning"
+
+ADDED_USER_COLUMNS = {"morning_at": "TEXT DEFAULT '08:00'", "last_morning": "TEXT"}
+
 DEADLINE_COLUMNS = "id, user_id, title, course, due_at, priority, source, done"
 
 BY_DUE_AND_PRIORITY = (
@@ -51,6 +57,16 @@ def sqlite_path(database_url: str) -> str:
 
 def to_db_time(value: datetime) -> str:
     return value.astimezone(UTC).isoformat()
+
+
+def row_to_user(row: aiosqlite.Row) -> User:
+    morning_at, last_morning = row["morning_at"], row["last_morning"]
+    return User(
+        chat_id=row["chat_id"],
+        timezone=row["timezone"],
+        morning_at=time.fromisoformat(morning_at) if morning_at else None,
+        last_morning=date.fromisoformat(last_morning) if last_morning else None,
+    )
 
 
 def row_to_deadline(row: aiosqlite.Row) -> Deadline:
@@ -76,6 +92,7 @@ class Storage:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA foreign_keys = ON")
         await self._db.executescript(SCHEMA)
+        await self._add_missing_user_columns()
         await self._db.commit()
         return self
 
@@ -89,6 +106,13 @@ class Storage:
             await self._db.close()
             self._db = None
 
+    async def _add_missing_user_columns(self) -> None:
+        cursor = await self.db.execute("PRAGMA table_info(users)")
+        existing = {row["name"] for row in await cursor.fetchall()}
+        for name, definition in ADDED_USER_COLUMNS.items():
+            if name not in existing:
+                await self.db.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
+
     @property
     def db(self) -> aiosqlite.Connection:
         if self._db is None:
@@ -97,18 +121,30 @@ class Storage:
 
     async def save_user(self, user: User) -> None:
         await self.db.execute(
-            "INSERT INTO users (chat_id, timezone) VALUES (?, ?) "
-            "ON CONFLICT (chat_id) DO UPDATE SET timezone = excluded.timezone",
-            (user.chat_id, user.timezone),
+            f"INSERT INTO users ({USER_COLUMNS}) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (chat_id) DO UPDATE SET timezone = excluded.timezone, "
+            "morning_at = excluded.morning_at, last_morning = excluded.last_morning",
+            (
+                user.chat_id,
+                user.timezone,
+                user.morning_at.strftime("%H:%M") if user.morning_at else None,
+                user.last_morning.isoformat() if user.last_morning else None,
+            ),
         )
         await self.db.commit()
 
     async def get_user(self, chat_id: int) -> User | None:
         cursor = await self.db.execute(
-            "SELECT chat_id, timezone FROM users WHERE chat_id = ?", (chat_id,)
+            f"SELECT {USER_COLUMNS} FROM users WHERE chat_id = ?", (chat_id,)
         )
         row = await cursor.fetchone()
-        return User(chat_id=row["chat_id"], timezone=row["timezone"]) if row else None
+        return row_to_user(row) if row else None
+
+    async def users_with_morning(self) -> list[User]:
+        cursor = await self.db.execute(
+            f"SELECT {USER_COLUMNS} FROM users WHERE morning_at IS NOT NULL"
+        )
+        return [row_to_user(row) for row in await cursor.fetchall()]
 
     async def add_deadline(self, deadline: Deadline) -> Deadline:
         cursor = await self.db.execute(
