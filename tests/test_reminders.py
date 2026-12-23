@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from deadline_bot.models import Deadline
+from deadline_bot.models import Deadline, Priority
 from deadline_bot.reminders import current_reminder, reminder_moments, reminder_text
 
 DUE = datetime(2026, 12, 25, 20, 59, tzinfo=UTC)
@@ -42,3 +42,10 @@ def test_reminder_text():
     deadline = make_deadline(course="Матан")
     text = reminder_text(deadline, timedelta(hours=3), ZoneInfo("Europe/Moscow"))
     assert text == "Напоминаю: Курсовая (Матан)\nСрок через 3 часа, пт 25.12 23:59."
+
+
+def test_high_priority_gets_six_hour_reminder():
+    deadline = make_deadline(priority=Priority.HIGH)
+    assert current_reminder(deadline, DUE - timedelta(hours=5)) == timedelta(hours=6)
+    assert current_reminder(make_deadline(), DUE - timedelta(hours=5)) == timedelta(days=1)
+    assert "через 6 часов" in reminder_text(deadline, timedelta(hours=6), ZoneInfo("UTC"))

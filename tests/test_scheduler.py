@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
-from deadline_bot.models import Deadline
+from deadline_bot.models import Deadline, Priority
 from deadline_bot.scheduler import send_due_reminders
 from tests.fakes import Outbox
 
@@ -43,3 +43,13 @@ async def test_failed_send_is_retried_next_tick(storage):
     assert await send_due_reminders(storage, Outbox(fail=True), now) == 0
     outbox = Outbox()
     assert await send_due_reminders(storage, outbox, now + timedelta(minutes=1)) == 1
+
+
+async def test_high_priority_gets_four_reminders(storage):
+    await storage.add_deadline(
+        Deadline(user_id=1, title="Экзамен", due_at=DUE, priority=Priority.HIGH)
+    )
+    outbox = Outbox()
+    for hours in (72, 24, 6, 3):
+        await send_due_reminders(storage, outbox, DUE - timedelta(hours=hours))
+    assert len(outbox.messages) == 4
