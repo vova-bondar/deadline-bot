@@ -1,9 +1,9 @@
-from datetime import datetime
+from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from deadline_bot.commands import CommandError, parse_add, parse_edit, parse_id
+from deadline_bot.commands import CommandError, parse_add, parse_edit, parse_id, parse_morning
 from deadline_bot.models import Priority
 
 MSK = ZoneInfo("Europe/Moscow")
@@ -74,3 +74,11 @@ def test_parse_edit_priority():
 def test_parse_edit_errors(args):
     with pytest.raises(CommandError):
         parse_edit(args, NOW)
+
+
+def test_parse_morning():
+    assert parse_morning("8:30") == time(8, 30)
+    assert parse_morning(" Выкл ") is None
+    for bad in ("", "утром", "25:00"):
+        with pytest.raises(CommandError):
+            parse_morning(bad)

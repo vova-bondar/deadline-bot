@@ -13,6 +13,7 @@ from deadline_bot.handlers import (
     edit,
     help_command,
     list_command,
+    morning,
     start,
     week,
 )
@@ -178,3 +179,13 @@ async def test_delete_button(storage):
         callback, DeadlineAction(action="delete", deadline_id=deadline.id), db=storage
     )
     assert await storage.get_deadline(deadline.id) is None
+
+
+async def test_morning_command(storage):
+    message = FakeMessage("/morning")
+    await morning(message, args("morning", "7:45"), db=storage, settings=SETTINGS)
+    assert (await storage.get_user(1)).morning_at.strftime("%H:%M") == "07:45"
+
+    await morning(message, args("morning", "выкл"), db=storage, settings=SETTINGS)
+    assert (await storage.get_user(1)).morning_at is None
+    assert message.answers[-1] == "Утреннюю сводку отключил."
