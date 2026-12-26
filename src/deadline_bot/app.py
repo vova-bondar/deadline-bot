@@ -7,6 +7,7 @@ from aiogram.types import BotCommand
 
 from deadline_bot.config import Settings
 from deadline_bot.handlers import Clock, router
+from deadline_bot.importer import Fetch, fetch_url
 from deadline_bot.scheduler import run_reminders
 from deadline_bot.storage import Storage, sqlite_path
 
@@ -14,6 +15,7 @@ BOT_COMMANDS = [
     BotCommand(command="add", description="Добавить дедлайн"),
     BotCommand(command="list", description="Ближайшие дедлайны"),
     BotCommand(command="week", description="Дедлайны на неделю"),
+    BotCommand(command="import", description="Загрузить календарь .ics"),
     BotCommand(command="help", description="Подсказка"),
 ]
 
@@ -22,8 +24,10 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def build_dispatcher(storage: Storage, settings: Settings, clock: Clock = utc_now) -> Dispatcher:
-    dispatcher = Dispatcher(db=storage, settings=settings, clock=clock)
+def build_dispatcher(
+    storage: Storage, settings: Settings, clock: Clock = utc_now, fetch: Fetch = fetch_url
+) -> Dispatcher:
+    dispatcher = Dispatcher(db=storage, settings=settings, clock=clock, fetch=fetch)
     dispatcher.include_router(router)
     return dispatcher
 

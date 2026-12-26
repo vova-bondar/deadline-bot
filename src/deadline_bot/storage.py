@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS deadlines (
     due_at TEXT NOT NULL,
     priority TEXT NOT NULL,
     source TEXT NOT NULL,
+    external_id TEXT,
     done INTEGER NOT NULL DEFAULT 0
 );
 
@@ -39,7 +40,15 @@ CREATE TABLE IF NOT EXISTS sent_reminders (
 
 USER_COLUMNS = "chat_id, timezone, morning_at, last_morning"
 
-ADDED_USER_COLUMNS = {"morning_at": "TEXT DEFAULT '08:00'", "last_morning": "TEXT"}
+ADDED_COLUMNS = {
+    "users": {"morning_at": "TEXT DEFAULT '08:00'", "last_morning": "TEXT"},
+    "deadlines": {"external_id": "TEXT"},
+}
+
+INDEXES_ON_ADDED_COLUMNS = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS deadlines_external "
+    "ON deadlines (user_id, external_id) WHERE external_id IS NOT NULL"
+)
 
 DEADLINE_COLUMNS = "id, user_id, title, course, due_at, priority, source, done"
 
@@ -92,7 +101,8 @@ class Storage:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA foreign_keys = ON")
         await self._db.executescript(SCHEMA)
-        await self._add_missing_user_columns()
+        await self._add_missing_columns()
+        await self._db.execute(INDEXES_ON_ADDED_COLUMNS)
         await self._db.commit()
         return self
 
@@ -106,12 +116,13 @@ class Storage:
             await self._db.close()
             self._db = None
 
-    async def _add_missing_user_columns(self) -> None:
-        cursor = await self.db.execute("PRAGMA table_info(users)")
-        existing = {row["name"] for row in await cursor.fetchall()}
-        for name, definition in ADDED_USER_COLUMNS.items():
-            if name not in existing:
-                await self.db.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
+    async def _add_missing_columns(self) -> None:
+        for table, columns in ADDED_COLUMNS.items():
+            cursor = await self.db.execute(f"PRAGMA table_info({table})")
+            existing = {row["name"] for row in await cursor.fetchall()}
+            for name, definition in columns.items():
+                if name not in existing:
+                    await self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
     @property
     def db(self) -> aiosqlite.Connection:
@@ -252,3 +263,35 @@ class Storage:
             ),
         )
         await self.db.commit()
+
+    async def save_imported(self, deadline: Deadline, external_id: str) -> bool:
+        cursor = await self.db.execute(
+            "SELECT id, title, due_at FROM deadlines WHERE user_id = ? AND external_id = ?",
+            (deadline.user_id, external_id),
+        )
+        row = await cursor.fetchone()
+        due_at = to_db_time(deadline.due_at)
+        if row is None:
+            await self.db.execute(
+                "INSERT INTO deadlines "
+                "(user_id, title, course, due_at, priority, source, done, external_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+                (
+                    deadline.user_id,
+                    deadline.title,
+                    deadline.course,
+                    due_at,
+                    deadline.priority,
+                    deadline.source,
+                    external_id,
+                ),
+            )
+            await self.db.commit()
+            return True
+        if (row["title"], row["due_at"]) != (deadline.title, due_at):
+            await self.db.execute(
+                "UPDATE deadlines SET title = ?, due_at = ? WHERE id = ?",
+                (deadline.title, due_at, row["id"]),
+            )
+            await self.db.commit()
+        return False
