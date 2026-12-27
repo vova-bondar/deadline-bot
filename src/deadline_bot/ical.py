@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -18,6 +19,32 @@ class CalendarEvent:
     uid: str
     title: str
     due_at: datetime
+    course: str | None = None
+
+
+DEADLINE_WORDS = (
+    "дедлайн", "сдач", "сдать", "контрольн", "экзамен", "зачёт", "зачет", "коллоквиум",
+    "курсов", "лаб", "домашк", "дз", "тест", "реферат", "эссе", "отчёт", "отчет",
+    "deadline", "due", "exam", "quiz", "assignment", "homework",
+)  # fmt: skip
+
+COURSE_PREFIX_RE = re.compile(
+    r"^\[(?P<bracket>[^\]]+)\]\s*(?P<rest>.+)$|^(?P<colon>[^:]{2,40}):\s*(?P<tail>.+)$"
+)
+
+
+def looks_like_deadline(title: str) -> bool:
+    words = re.findall(r"\w+", title.lower())
+    return any(word.startswith(DEADLINE_WORDS) for word in words)
+
+
+def split_course(title: str) -> tuple[str, str | None]:
+    match = COURSE_PREFIX_RE.match(title)
+    if not match:
+        return title, None
+    if match["bracket"]:
+        return match["rest"].strip(), match["bracket"].strip()
+    return match["tail"].strip(), match["colon"].strip()
 
 
 def parse_calendar(
@@ -37,13 +64,28 @@ def parse_calendar(
         if due is None:
             continue
         uid = str(component.get("UID", ""))
-        title = str(component.get("SUMMARY", "")).strip() or "Без названия"
+        title, course = split_course(str(component.get("SUMMARY", "")).strip() or "Без названия")
+        course = course or first_category(component)
         first = to_aware(due.dt, tz)
         for moment in occurrences(component, first, now, end):
             events.append(
-                CalendarEvent(uid=occurrence_uid(uid, moment, first), title=title, due_at=moment)
+                CalendarEvent(
+                    uid=occurrence_uid(uid, moment, first),
+                    title=title,
+                    due_at=moment,
+                    course=course,
+                )
             )
     return sorted(events, key=lambda event: event.due_at)
+
+
+def first_category(component) -> str | None:
+    categories = component.get("CATEGORIES")
+    if categories is None:
+        return None
+    groups = categories if isinstance(categories, list) else [categories]
+    names = [str(name) for group in groups for name in group.cats]
+    return names[0] if names else None
 
 
 def to_aware(value: date | datetime, tz: ZoneInfo) -> datetime:

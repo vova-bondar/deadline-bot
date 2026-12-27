@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     user_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE,
     url TEXT NOT NULL,
     synced_at TEXT,
+    only_deadlines INTEGER NOT NULL DEFAULT 0,
     UNIQUE (user_id, url)
 );
 """
@@ -57,6 +58,8 @@ INDEXES_ON_ADDED_COLUMNS = (
     "CREATE UNIQUE INDEX IF NOT EXISTS deadlines_external "
     "ON deadlines (user_id, external_id) WHERE external_id IS NOT NULL"
 )
+
+SUBSCRIPTION_COLUMNS = "id, user_id, url, synced_at, only_deadlines"
 
 DEADLINE_COLUMNS = "id, user_id, title, course, due_at, priority, source, done"
 
@@ -93,6 +96,7 @@ def row_to_subscription(row: aiosqlite.Row) -> Subscription:
         user_id=row["user_id"],
         url=row["url"],
         synced_at=datetime.fromisoformat(synced_at) if synced_at else None,
+        only_deadlines=bool(row["only_deadlines"]),
     )
 
 
@@ -284,7 +288,7 @@ class Storage:
 
     async def save_imported(self, deadline: Deadline, external_id: str) -> bool:
         cursor = await self.db.execute(
-            "SELECT id, title, due_at FROM deadlines WHERE user_id = ? AND external_id = ?",
+            "SELECT id, title, course, due_at FROM deadlines WHERE user_id = ? AND external_id = ?",
             (deadline.user_id, external_id),
         )
         row = await cursor.fetchone()
@@ -306,10 +310,14 @@ class Storage:
             )
             await self.db.commit()
             return True
-        if (row["title"], row["due_at"]) != (deadline.title, due_at):
+        if (row["title"], row["course"], row["due_at"]) != (
+            deadline.title,
+            deadline.course,
+            due_at,
+        ):
             await self.db.execute(
-                "UPDATE deadlines SET title = ?, due_at = ? WHERE id = ?",
-                (deadline.title, due_at, row["id"]),
+                "UPDATE deadlines SET title = ?, course = ?, due_at = ? WHERE id = ?",
+                (deadline.title, deadline.course, due_at, row["id"]),
             )
             await self.db.commit()
         return False
@@ -327,27 +335,31 @@ class Storage:
         await self.db.commit()
         return len(stale)
 
-    async def add_subscription(self, user_id: int, url: str) -> Subscription:
+    async def add_subscription(
+        self, user_id: int, url: str, only_deadlines: bool = False
+    ) -> Subscription:
         await self.db.execute(
-            "INSERT OR IGNORE INTO subscriptions (user_id, url) VALUES (?, ?)", (user_id, url)
+            "INSERT INTO subscriptions (user_id, url, only_deadlines) VALUES (?, ?, ?) "
+            "ON CONFLICT (user_id, url) DO UPDATE SET only_deadlines = excluded.only_deadlines",
+            (user_id, url, only_deadlines),
         )
         await self.db.commit()
         cursor = await self.db.execute(
-            "SELECT id, user_id, url, synced_at FROM subscriptions WHERE user_id = ? AND url = ?",
+            f"SELECT {SUBSCRIPTION_COLUMNS} FROM subscriptions WHERE user_id = ? AND url = ?",
             (user_id, url),
         )
         return row_to_subscription(await cursor.fetchone())
 
     async def user_subscriptions(self, user_id: int) -> list[Subscription]:
         cursor = await self.db.execute(
-            "SELECT id, user_id, url, synced_at FROM subscriptions WHERE user_id = ? ORDER BY id",
+            f"SELECT {SUBSCRIPTION_COLUMNS} FROM subscriptions WHERE user_id = ? ORDER BY id",
             (user_id,),
         )
         return [row_to_subscription(row) for row in await cursor.fetchall()]
 
     async def stale_subscriptions(self, older_than: datetime) -> list[Subscription]:
         cursor = await self.db.execute(
-            "SELECT id, user_id, url, synced_at FROM subscriptions "
+            f"SELECT {SUBSCRIPTION_COLUMNS} FROM subscriptions "
             "WHERE synced_at IS NULL OR synced_at < ? ORDER BY id",
             (to_db_time(older_than),),
         )

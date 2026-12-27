@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from deadline_bot.ical import CalendarError, parse_calendar
+from deadline_bot.ical import CalendarError, looks_like_deadline, parse_calendar, split_course
 
 MSK = ZoneInfo("Europe/Moscow")
 NOW = datetime(2026, 12, 26, 9, 0, tzinfo=MSK)
@@ -51,3 +51,41 @@ def test_sorted_by_due():
 def test_not_a_calendar():
     with pytest.raises(CalendarError):
         parse_calendar(b"hello", MSK, NOW)
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Сдать курсовую", True),
+        ("Контрольная по линалу", True),
+        ("Экзамен", True),
+        ("ДЗ 5", True),
+        ("Quiz 3 due", True),
+        ("Пара по матану", False),
+        ("День рождения Пети", False),
+    ],
+)
+def test_looks_like_deadline(title, expected):
+    assert looks_like_deadline(title) is expected
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("[Матан] Домашка 3", ("Домашка 3", "Матан")),
+        ("Физика: лабораторная 2", ("лабораторная 2", "Физика")),
+        ("Сдать курсовую", ("Сдать курсовую", None)),
+    ],
+)
+def test_split_course(title, expected):
+    assert split_course(title) == expected
+
+
+def test_course_from_categories():
+    data = FIXTURE.replace(
+        b"SUMMARY:",
+        b"CATEGORIES:\xd0\x98\xd1\x81\xd1\x82\xd0\xbe\xd1\x80\xd0\xb8\xd1\x8f\r\nSUMMARY:",
+        1,
+    )
+    [first] = [e for e in parse_calendar(data, MSK, NOW) if e.uid == "coursework@test"]
+    assert first.course == "История"

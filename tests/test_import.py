@@ -7,7 +7,7 @@ from aiogram.filters import CommandObject
 
 from deadline_bot.config import Settings
 from deadline_bot.handlers import import_and_reply, import_command
-from deadline_bot.importer import import_calendar, normalize_url
+from deadline_bot.importer import import_calendar, normalize_url, split_import_args
 from deadline_bot.models import Source, User
 from tests.fakes import FakeMessage
 
@@ -78,3 +78,17 @@ def test_normalize_url():
     assert normalize_url(" https://a.ru/x.ics ") == "https://a.ru/x.ics"
     with pytest.raises(ValueError):
         normalize_url("ftp://a.ru")
+
+
+async def test_only_deadlines_filter(storage):
+    data = FIXTURE.replace("Эссе по философии".encode(), "Пара по философии".encode())
+    result = await import_calendar(storage, User(chat_id=1), data, NOW, only_deadlines=True)
+    titles = {d.title for d in await storage.user_deadlines(1)}
+    assert "Пара по философии" not in titles
+    assert {"Сдать курсовую", "Домашка по матану", "Тест в LMS"} <= titles
+    assert result.total == 6
+
+
+def test_split_import_args():
+    assert split_import_args("https://a.ru/c.ics дедлайны") == ("https://a.ru/c.ics", True)
+    assert split_import_args("https://a.ru/c.ics") == ("https://a.ru/c.ics", False)

@@ -58,6 +58,7 @@ class Subscription:
     user_id: int
     url: str
     synced_at: datetime | None = None
+    only_deadlines: bool = False
 
     @property
     def import_prefix(self) -> str:
