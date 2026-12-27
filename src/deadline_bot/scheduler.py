@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 
 from deadline_bot.formatting import format_list
+from deadline_bot.importer import Fetch, sync_subscription
 from deadline_bot.reminders import REMINDER_OFFSETS, current_reminder, reminder_text
 from deadline_bot.storage import Storage
 
@@ -12,6 +13,7 @@ Send = Callable[[int, str], Awaitable[None]]
 log = logging.getLogger(__name__)
 
 HORIZON = max(REMINDER_OFFSETS)
+SYNC_EVERY = timedelta(hours=6)
 
 
 async def send_due_reminders(db: Storage, send: Send, now: datetime) -> int:
@@ -55,14 +57,28 @@ async def send_morning_summaries(db: Storage, send: Send, now: datetime) -> int:
     return sent
 
 
-async def run_reminders(
+async def sync_subscriptions(db: Storage, fetch: Fetch, now: datetime) -> int:
+    synced = 0
+    for subscription in await db.stale_subscriptions(now - SYNC_EVERY):
+        try:
+            await sync_subscription(db, subscription, fetch, now)
+        except Exception:
+            log.exception("failed to sync subscription %s", subscription.id)
+            continue
+        synced += 1
+    return synced
+
+
+async def run_background_jobs(
     db: Storage,
     send: Send,
+    fetch: Fetch,
     clock: Callable[[], datetime],
     interval: timedelta = timedelta(minutes=1),
 ) -> None:
     while True:
         now = clock()
+        await sync_subscriptions(db, fetch, now)
         sent = await send_due_reminders(db, send, now)
         sent += await send_morning_summaries(db, send, now)
         if sent:
