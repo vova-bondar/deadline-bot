@@ -1,7 +1,8 @@
 from collections.abc import Callable
 from datetime import datetime
+from io import BytesIO
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -16,6 +17,14 @@ from deadline_bot.commands import (
 )
 from deadline_bot.config import Settings
 from deadline_bot.formatting import format_deadline, format_list
+from deadline_bot.ical import CalendarError
+from deadline_bot.importer import (
+    Fetch,
+    import_calendar,
+    normalize_url,
+    split_import_args,
+    sync_subscription,
+)
 from deadline_bot.models import Deadline, User
 from deadline_bot.storage import Storage
 
@@ -48,6 +57,10 @@ HELP_TEXT = (
     "/delete 3 — удалить дедлайн №3\n"
     "/edit 3 срок пт 18:00 — перенести срок\n"
     "/morning 8:30 — время утренней сводки, /morning выкл — отключить\n"
+    "/import ссылка — загрузить календарь .ics, файл можно просто прислать в чат\n"
+    "/subscribe ссылка — следить за календарём, обновляю раз в 6 часов\n"
+    "Добавь «дедлайны» после ссылки, чтобы брать только сдачи, экзамены и контрольные\n"
+    "/subscriptions — мои подписки, /unsubscribe 1 — отписаться\n"
     "/help — эта подсказка\n\n" + ADD_USAGE
 )
 
@@ -198,3 +211,108 @@ async def morning(
         await message.answer(
             f"Буду присылать сводку на неделю каждый день в {user.morning_at:%H:%M}."
         )
+
+
+async def import_and_reply(
+    message: Message,
+    data: bytes,
+    db: Storage,
+    settings: Settings,
+    clock: Clock,
+    only_deadlines: bool = False,
+) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    try:
+        result = await import_calendar(db, user, data, clock(), only_deadlines=only_deadlines)
+    except CalendarError as error:
+        await message.answer(f"Не получилось: {error}.")
+        return
+    await message.answer(result.message())
+
+
+@router.message(Command("import"))
+async def import_command(
+    message: Message,
+    command: CommandObject,
+    db: Storage,
+    settings: Settings,
+    clock: Clock,
+    fetch: Fetch,
+) -> None:
+    raw_url, only_deadlines = split_import_args(command.args or "")
+    try:
+        url = normalize_url(raw_url)
+        data = await fetch(url)
+    except ValueError as error:
+        await message.answer(f"Не получилось: {error}.\nИли просто пришли файл .ics в чат.")
+        return
+    except Exception:
+        await message.answer("Не смог скачать календарь по этой ссылке.")
+        return
+    await import_and_reply(message, data, db, settings, clock, only_deadlines)
+
+
+@router.message(F.document.file_name.lower().endswith(".ics"))
+async def import_file(
+    message: Message, bot: Bot, db: Storage, settings: Settings, clock: Clock
+) -> None:
+    buffer = BytesIO()
+    await bot.download(message.document, destination=buffer)
+    await import_and_reply(message, buffer.getvalue(), db, settings, clock)
+
+
+@router.message(Command("subscribe"))
+async def subscribe(
+    message: Message,
+    command: CommandObject,
+    db: Storage,
+    settings: Settings,
+    clock: Clock,
+    fetch: Fetch,
+) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    raw_url, only_deadlines = split_import_args(command.args or "")
+    try:
+        url = normalize_url(raw_url)
+    except ValueError as error:
+        await message.answer(f"Не получилось: {error}.")
+        return
+
+    subscription = await db.add_subscription(user.chat_id, url, only_deadlines)
+    try:
+        result = await sync_subscription(db, subscription, fetch, clock())
+    except CalendarError as error:
+        await db.delete_subscription(user.chat_id, subscription.id)
+        await message.answer(f"Не получилось: {error}.")
+        return
+    except Exception:
+        await db.delete_subscription(user.chat_id, subscription.id)
+        await message.answer("Не смог скачать календарь по этой ссылке.")
+        return
+    await message.answer(
+        f"Подписка №{subscription.id} оформлена. {result.message()}\n"
+        "Буду проверять календарь раз в 6 часов."
+    )
+
+
+@router.message(Command("subscriptions"))
+async def subscriptions(message: Message, db: Storage) -> None:
+    found = await db.user_subscriptions(message.chat.id)
+    if not found:
+        await message.answer("Подписок нет. Добавить: /subscribe ссылка")
+        return
+    lines = [f"№{subscription.id} {subscription.url}" for subscription in found]
+    await message.answer("Подписки:\n" + "\n".join(lines))
+
+
+@router.message(Command("unsubscribe"))
+async def unsubscribe(message: Message, command: CommandObject, db: Storage) -> None:
+    try:
+        subscription_id = parse_id(command.args or "")
+    except CommandError:
+        await message.answer("Нужен номер подписки из /subscriptions, например: /unsubscribe 1")
+        return
+    if await db.delete_subscription(message.chat.id, subscription_id):
+        await message.answer("Отписался. Уже загруженные дедлайны остались.")
+    else:
+        await message.answer("Такой подписки нет.")
