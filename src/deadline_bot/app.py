@@ -8,7 +8,7 @@ from aiogram.types import BotCommand
 from deadline_bot.config import Settings
 from deadline_bot.handlers import Clock, router
 from deadline_bot.importer import Fetch, fetch_url
-from deadline_bot.scheduler import run_reminders
+from deadline_bot.scheduler import run_background_jobs
 from deadline_bot.storage import Storage, sqlite_path
 
 BOT_COMMANDS = [
@@ -16,6 +16,7 @@ BOT_COMMANDS = [
     BotCommand(command="list", description="Ближайшие дедлайны"),
     BotCommand(command="week", description="Дедлайны на неделю"),
     BotCommand(command="import", description="Загрузить календарь .ics"),
+    BotCommand(command="subscribe", description="Подписаться на календарь по ссылке"),
     BotCommand(command="help", description="Подсказка"),
 ]
 
@@ -41,7 +42,7 @@ async def run(settings: Settings) -> None:
         async def send(chat_id: int, text: str) -> None:
             await bot.send_message(chat_id, text)
 
-        reminders = asyncio.create_task(run_reminders(storage, send, utc_now))
+        reminders = asyncio.create_task(run_background_jobs(storage, send, fetch_url, utc_now))
         try:
             await dispatcher.start_polling(bot)
         finally:

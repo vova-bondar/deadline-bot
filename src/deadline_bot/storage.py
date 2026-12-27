@@ -5,7 +5,7 @@ from typing import Self
 
 import aiosqlite
 
-from deadline_bot.models import Deadline, Priority, Source, User
+from deadline_bot.models import Deadline, Priority, Source, Subscription, User
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS sent_reminders (
     due_at TEXT NOT NULL,
     sent_at TEXT NOT NULL,
     PRIMARY KEY (deadline_id, offset_seconds, due_at)
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(chat_id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    synced_at TEXT,
+    UNIQUE (user_id, url)
 );
 """
 
@@ -75,6 +83,16 @@ def row_to_user(row: aiosqlite.Row) -> User:
         timezone=row["timezone"],
         morning_at=time.fromisoformat(morning_at) if morning_at else None,
         last_morning=date.fromisoformat(last_morning) if last_morning else None,
+    )
+
+
+def row_to_subscription(row: aiosqlite.Row) -> Subscription:
+    synced_at = row["synced_at"]
+    return Subscription(
+        id=row["id"],
+        user_id=row["user_id"],
+        url=row["url"],
+        synced_at=datetime.fromisoformat(synced_at) if synced_at else None,
     )
 
 
@@ -295,3 +313,56 @@ class Storage:
             )
             await self.db.commit()
         return False
+
+    async def delete_missing_imports(
+        self, user_id: int, prefix: str, keep: set[str], now: datetime
+    ) -> int:
+        cursor = await self.db.execute(
+            "SELECT id, external_id FROM deadlines "
+            "WHERE user_id = ? AND external_id LIKE ? AND done = 0 AND due_at > ?",
+            (user_id, prefix + "%", to_db_time(now)),
+        )
+        stale = [row["id"] for row in await cursor.fetchall() if row["external_id"] not in keep]
+        await self.db.executemany("DELETE FROM deadlines WHERE id = ?", [(i,) for i in stale])
+        await self.db.commit()
+        return len(stale)
+
+    async def add_subscription(self, user_id: int, url: str) -> Subscription:
+        await self.db.execute(
+            "INSERT OR IGNORE INTO subscriptions (user_id, url) VALUES (?, ?)", (user_id, url)
+        )
+        await self.db.commit()
+        cursor = await self.db.execute(
+            "SELECT id, user_id, url, synced_at FROM subscriptions WHERE user_id = ? AND url = ?",
+            (user_id, url),
+        )
+        return row_to_subscription(await cursor.fetchone())
+
+    async def user_subscriptions(self, user_id: int) -> list[Subscription]:
+        cursor = await self.db.execute(
+            "SELECT id, user_id, url, synced_at FROM subscriptions WHERE user_id = ? ORDER BY id",
+            (user_id,),
+        )
+        return [row_to_subscription(row) for row in await cursor.fetchall()]
+
+    async def stale_subscriptions(self, older_than: datetime) -> list[Subscription]:
+        cursor = await self.db.execute(
+            "SELECT id, user_id, url, synced_at FROM subscriptions "
+            "WHERE synced_at IS NULL OR synced_at < ? ORDER BY id",
+            (to_db_time(older_than),),
+        )
+        return [row_to_subscription(row) for row in await cursor.fetchall()]
+
+    async def mark_synced(self, subscription: Subscription, at: datetime) -> None:
+        await self.db.execute(
+            "UPDATE subscriptions SET synced_at = ? WHERE id = ?",
+            (to_db_time(at), subscription.id),
+        )
+        await self.db.commit()
+
+    async def delete_subscription(self, user_id: int, subscription_id: int) -> bool:
+        cursor = await self.db.execute(
+            "DELETE FROM subscriptions WHERE id = ? AND user_id = ?", (subscription_id, user_id)
+        )
+        await self.db.commit()
+        return cursor.rowcount > 0

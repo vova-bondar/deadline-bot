@@ -50,3 +50,15 @@ class Deadline:
 
     def is_overdue(self, now: datetime) -> bool:
         return not self.done and self.due_at <= now
+
+
+@dataclass(slots=True)
+class Subscription:
+    id: int
+    user_id: int
+    url: str
+    synced_at: datetime | None = None
+
+    @property
+    def import_prefix(self) -> str:
+        return f"sub{self.id}:"
