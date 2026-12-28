@@ -5,7 +5,7 @@ from typing import Self
 
 import aiosqlite
 
-from deadline_bot.models import Deadline, Priority, Source, Subscription, User
+from deadline_bot.models import Deadline, DeadlineStats, Priority, Source, Subscription, User
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS deadlines (
     priority TEXT NOT NULL,
     source TEXT NOT NULL,
     external_id TEXT,
+    done_at TEXT,
     done INTEGER NOT NULL DEFAULT 0
 );
 
@@ -56,7 +57,7 @@ ADDED_COLUMNS = {
         "last_morning": "TEXT",
         "muted_hours": "TEXT NOT NULL DEFAULT ''",
     },
-    "deadlines": {"external_id": "TEXT"},
+    "deadlines": {"external_id": "TEXT", "done_at": "TEXT"},
 }
 
 INDEXES_ON_ADDED_COLUMNS = (
@@ -388,3 +389,30 @@ class Storage:
         )
         await self.db.commit()
         return cursor.rowcount > 0
+
+    async def mark_done(self, deadline: Deadline, at: datetime) -> None:
+        deadline.done = True
+        await self.db.execute(
+            "UPDATE deadlines SET done = 1, done_at = ? WHERE id = ?",
+            (to_db_time(at), deadline.id),
+        )
+        await self.db.commit()
+
+    async def stats(self, user_id: int, since: datetime, now: datetime) -> DeadlineStats:
+        cursor = await self.db.execute(
+            "SELECT "
+            "SUM(done = 1 AND done_at <= due_at), "
+            "SUM(done = 1 AND (done_at IS NULL OR done_at > due_at)), "
+            "SUM(done = 0) "
+            "FROM deadlines WHERE user_id = ? AND due_at > ? AND due_at <= ?",
+            (user_id, to_db_time(since), to_db_time(now)),
+        )
+        on_time, late, missed = await cursor.fetchone()
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM deadlines WHERE user_id = ? AND done = 0 AND due_at > ?",
+            (user_id, to_db_time(now)),
+        )
+        (upcoming,) = await cursor.fetchone()
+        return DeadlineStats(
+            on_time=on_time or 0, late=late or 0, missed=missed or 0, upcoming=upcoming
+        )

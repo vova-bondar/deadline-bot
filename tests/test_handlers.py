@@ -118,14 +118,14 @@ async def saved(storage, user_id: int = 1) -> Deadline:
 async def test_done_marks_deadline(storage):
     deadline = await saved(storage)
     message = FakeMessage("/done")
-    await done(message, args("done", str(deadline.id)), db=storage)
+    await done(message, args("done", str(deadline.id)), db=storage, clock=clock)
     assert (await storage.get_deadline(deadline.id)).done
     assert "Лаба" in message.answers[0]
 
 
 async def test_delete_removes_deadline(storage):
     deadline = await saved(storage)
-    await delete(FakeMessage("/delete"), args("delete", str(deadline.id)), db=storage)
+    await delete(FakeMessage("/delete"), args("delete", str(deadline.id)), db=storage, clock=clock)
     assert await storage.get_deadline(deadline.id) is None
 
 
@@ -133,7 +133,7 @@ async def test_cannot_touch_someone_elses_deadline(storage):
     await storage.save_user(User(chat_id=2))
     foreign = await saved(storage, user_id=2)
     message = FakeMessage("/delete")
-    await delete(message, args("delete", str(foreign.id)), db=storage)
+    await delete(message, args("delete", str(foreign.id)), db=storage, clock=clock)
     assert await storage.get_deadline(foreign.id) is not None
     assert "нет" in message.answers[0]
 
@@ -165,7 +165,7 @@ async def test_done_button(storage):
     deadline = await saved(storage)
     callback = FakeCallback()
     await deadline_button(
-        callback, DeadlineAction(action="done", deadline_id=deadline.id), db=storage
+        callback, DeadlineAction(action="done", deadline_id=deadline.id), db=storage, clock=clock
     )
     assert (await storage.get_deadline(deadline.id)).done
     assert callback.message.text.startswith("Отметил")
@@ -176,7 +176,7 @@ async def test_delete_button(storage):
     deadline = await saved(storage)
     callback = FakeCallback()
     await deadline_button(
-        callback, DeadlineAction(action="delete", deadline_id=deadline.id), db=storage
+        callback, DeadlineAction(action="delete", deadline_id=deadline.id), db=storage, clock=clock
     )
     assert await storage.get_deadline(deadline.id) is None
 

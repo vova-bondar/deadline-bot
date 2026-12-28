@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import BytesIO
 
 from aiogram import Bot, F, Router
@@ -34,7 +34,7 @@ from deadline_bot.importer import (
     split_import_args,
     sync_subscription,
 )
-from deadline_bot.models import Deadline, User
+from deadline_bot.models import Deadline, DeadlineStats, User
 from deadline_bot.reminders import ALL_OFFSETS, OFFSET_LABELS
 from deadline_bot.storage import Storage
 
@@ -67,6 +67,7 @@ HELP_TEXT = (
     "/delete 3 — удалить дедлайн №3\n"
     "/edit 3 срок пт 18:00 — перенести срок\n"
     "/morning 8:30 — время утренней сводки, /morning выкл — отключить\n"
+    "/stats — сколько сдано вовремя за месяц\n"
     "/export — выгрузить дедлайны в календарь (.ics)\n"
     "/settings — мои настройки, /timezone Новосибирск — сменить часовой пояс\n"
     "/mute 3д и /unmute 3д — выключить и включить напоминание (3д, 1д, 6ч, 3ч)\n"
@@ -152,35 +153,40 @@ async def own_deadline(db: Storage, chat_id: int, args: str | None) -> Deadline:
     return deadline
 
 
-async def apply_action(db: Storage, chat_id: int, action: str, args: str | None) -> str:
+async def apply_action(
+    db: Storage, chat_id: int, action: str, args: str | None, now: datetime
+) -> str:
     try:
         deadline = await own_deadline(db, chat_id, args)
     except CommandError as error:
         return str(error)
     if action == "done":
-        deadline.done = True
-        await db.update_deadline(deadline)
+        await db.mark_done(deadline, now)
         return f"Отметил как сданное: {deadline.title}"
     await db.delete_deadline(deadline.id)
     return f"Удалил: {deadline.title}"
 
 
 @router.message(Command("done"))
-async def done(message: Message, command: CommandObject, db: Storage) -> None:
-    await message.answer(await apply_action(db, message.chat.id, "done", command.args))
+async def done(message: Message, command: CommandObject, db: Storage, clock: Clock) -> None:
+    await message.answer(await apply_action(db, message.chat.id, "done", command.args, clock()))
 
 
 @router.message(Command("delete"))
-async def delete(message: Message, command: CommandObject, db: Storage) -> None:
-    await message.answer(await apply_action(db, message.chat.id, "delete", command.args))
+async def delete(message: Message, command: CommandObject, db: Storage, clock: Clock) -> None:
+    await message.answer(await apply_action(db, message.chat.id, "delete", command.args, clock()))
 
 
 @router.callback_query(DeadlineAction.filter(F.action.in_({"done", "delete"})))
 async def deadline_button(
-    callback: CallbackQuery, callback_data: DeadlineAction, db: Storage
+    callback: CallbackQuery, callback_data: DeadlineAction, db: Storage, clock: Clock
 ) -> None:
     text = await apply_action(
-        db, callback.message.chat.id, callback_data.action, str(callback_data.deadline_id)
+        db,
+        callback.message.chat.id,
+        callback_data.action,
+        str(callback_data.deadline_id),
+        clock(),
     )
     await callback.message.edit_text(text)
     await callback.answer()
@@ -397,3 +403,25 @@ async def export(message: Message, db: Storage, settings: Settings, clock: Clock
         BufferedInputFile(data, filename="deadlines.ics"),
         caption=f"Дедлайнов в файле: {len(deadlines)}. Его можно открыть в любом календаре.",
     )
+
+
+def stats_text(stats: DeadlineStats) -> str:
+    if not stats.finished:
+        return f"За последние 30 дней сроков не было. Впереди дедлайнов: {stats.upcoming}."
+    share = round(100 * stats.on_time / stats.finished)
+    return (
+        "За последние 30 дней:\n"
+        f"Сдано вовремя: {stats.on_time}\n"
+        f"Сдано с опозданием: {stats.late}\n"
+        f"Не сдано: {stats.missed}\n"
+        f"Вовремя: {share}%\n\n"
+        f"Впереди дедлайнов: {stats.upcoming}"
+    )
+
+
+@router.message(Command("stats"))
+async def stats_command(message: Message, db: Storage, settings: Settings, clock: Clock) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    now = clock()
+    stats = await db.stats(user.chat_id, now - timedelta(days=30), now)
+    await message.answer(stats_text(stats))
