@@ -14,6 +14,8 @@ from deadline_bot.commands import (
     parse_edit,
     parse_id,
     parse_morning,
+    parse_offsets,
+    parse_timezone,
 )
 from deadline_bot.config import Settings
 from deadline_bot.formatting import format_deadline, format_list
@@ -26,6 +28,7 @@ from deadline_bot.importer import (
     sync_subscription,
 )
 from deadline_bot.models import Deadline, User
+from deadline_bot.reminders import ALL_OFFSETS, OFFSET_LABELS
 from deadline_bot.storage import Storage
 
 Clock = Callable[[], datetime]
@@ -57,6 +60,8 @@ HELP_TEXT = (
     "/delete 3 — удалить дедлайн №3\n"
     "/edit 3 срок пт 18:00 — перенести срок\n"
     "/morning 8:30 — время утренней сводки, /morning выкл — отключить\n"
+    "/settings — мои настройки, /timezone Новосибирск — сменить часовой пояс\n"
+    "/mute 3д и /unmute 3д — выключить и включить напоминание (3д, 1д, 6ч, 3ч)\n"
     "/import ссылка — загрузить календарь .ics, файл можно просто прислать в чат\n"
     "/subscribe ссылка — следить за календарём, обновляю раз в 6 часов\n"
     "Добавь «дедлайны» после ссылки, чтобы брать только сдачи, экзамены и контрольные\n"
@@ -316,3 +321,56 @@ async def unsubscribe(message: Message, command: CommandObject, db: Storage) -> 
         await message.answer("Отписался. Уже загруженные дедлайны остались.")
     else:
         await message.answer("Такой подписки нет.")
+
+
+def settings_text(user: User) -> str:
+    morning = f"{user.morning_at:%H:%M}" if user.morning_at else "выключена"
+    reminders = "\n".join(
+        f"  {OFFSET_LABELS[offset]}: {'выкл' if offset in user.muted else 'вкл'}"
+        for offset in ALL_OFFSETS
+    )
+    return f"Часовой пояс: {user.timezone}\nУтренняя сводка: {morning}\nНапоминания:\n{reminders}"
+
+
+@router.message(Command("settings"))
+async def settings_command(message: Message, db: Storage, settings: Settings) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    await message.answer(settings_text(user))
+
+
+@router.message(Command("timezone"))
+async def timezone_command(
+    message: Message, command: CommandObject, db: Storage, settings: Settings
+) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    try:
+        user.timezone = parse_timezone(command.args or "")
+    except CommandError as error:
+        await message.answer(str(error))
+        return
+    await db.save_user(user)
+    await message.answer(f"Теперь показываю время по поясу {user.timezone}.")
+
+
+async def change_muted(
+    message: Message, args: str | None, db: Storage, settings: Settings, mute: bool
+) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    try:
+        offsets = parse_offsets(args or "")
+    except CommandError as error:
+        await message.answer(str(error))
+        return
+    user.muted = user.muted | offsets if mute else user.muted - offsets
+    await db.save_user(user)
+    await message.answer(settings_text(user))
+
+
+@router.message(Command("mute"))
+async def mute(message: Message, command: CommandObject, db: Storage, settings: Settings) -> None:
+    await change_muted(message, command.args, db, settings, mute=True)
+
+
+@router.message(Command("unmute"))
+async def unmute(message: Message, command: CommandObject, db: Storage, settings: Settings) -> None:
+    await change_muted(message, command.args, db, settings, mute=False)

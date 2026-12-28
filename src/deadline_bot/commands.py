@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from deadline_bot.dates import DateParseError, parse_due, parse_time
 from deadline_bot.models import Priority
@@ -124,3 +125,45 @@ def parse_morning(args: str) -> time | None:
     if clock is None:
         raise CommandError("Формат: /morning 8:30 или /morning выкл")
     return clock
+
+
+TIMEZONE_ALIASES = {
+    "москва": "Europe/Moscow",
+    "мск": "Europe/Moscow",
+    "калининград": "Europe/Kaliningrad",
+    "самара": "Europe/Samara",
+    "екатеринбург": "Asia/Yekaterinburg",
+    "омск": "Asia/Omsk",
+    "новосибирск": "Asia/Novosibirsk",
+    "красноярск": "Asia/Krasnoyarsk",
+    "иркутск": "Asia/Irkutsk",
+    "якутск": "Asia/Yakutsk",
+    "владивосток": "Asia/Vladivostok",
+}
+
+OFFSET_WORDS = {
+    "3д": timedelta(days=3),
+    "1д": timedelta(days=1),
+    "6ч": timedelta(hours=6),
+    "3ч": timedelta(hours=3),
+}
+
+
+def parse_timezone(args: str) -> str:
+    text = args.strip()
+    name = TIMEZONE_ALIASES.get(text.lower(), text)
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise CommandError(
+            "Не знаю такой часовой пояс. Можно город (Москва, Новосибирск) "
+            "или название вида Asia/Yekaterinburg."
+        ) from None
+    return name
+
+
+def parse_offsets(args: str) -> set[timedelta]:
+    words = args.lower().replace(",", " ").split()
+    if not words or any(word not in OFFSET_WORDS for word in words):
+        raise CommandError("Напоминания называются так: 3д, 1д, 6ч, 3ч. Пример: /mute 3д")
+    return {OFFSET_WORDS[word] for word in words}

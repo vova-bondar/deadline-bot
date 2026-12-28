@@ -15,20 +15,37 @@ OFFSET_NAMES = {
 }
 
 
-def reminder_offsets(deadline: Deadline) -> tuple[timedelta, ...]:
+ALL_OFFSETS = (*REMINDER_OFFSETS, HIGH_PRIORITY_OFFSET)
+
+OFFSET_LABELS = {
+    timedelta(days=3): "за 3 дня",
+    timedelta(days=1): "за день",
+    HIGH_PRIORITY_OFFSET: "за 6 часов (для важных)",
+    timedelta(hours=3): "за 3 часа",
+}
+
+
+def reminder_offsets(
+    deadline: Deadline, muted: frozenset[timedelta] = frozenset()
+) -> tuple[timedelta, ...]:
+    offsets = REMINDER_OFFSETS
     if deadline.priority is Priority.HIGH:
-        return (*REMINDER_OFFSETS, HIGH_PRIORITY_OFFSET)
-    return REMINDER_OFFSETS
+        offsets = (*REMINDER_OFFSETS, HIGH_PRIORITY_OFFSET)
+    return tuple(offset for offset in offsets if offset not in muted)
 
 
-def reminder_moments(deadline: Deadline) -> list[tuple[timedelta, datetime]]:
-    return [(offset, deadline.due_at - offset) for offset in reminder_offsets(deadline)]
+def reminder_moments(
+    deadline: Deadline, muted: frozenset[timedelta] = frozenset()
+) -> list[tuple[timedelta, datetime]]:
+    return [(offset, deadline.due_at - offset) for offset in reminder_offsets(deadline, muted)]
 
 
-def current_reminder(deadline: Deadline, now: datetime) -> timedelta | None:
+def current_reminder(
+    deadline: Deadline, now: datetime, muted: frozenset[timedelta] = frozenset()
+) -> timedelta | None:
     if deadline.done or deadline.due_at <= now:
         return None
-    passed = [offset for offset, moment in reminder_moments(deadline) if moment <= now]
+    passed = [offset for offset, moment in reminder_moments(deadline, muted) if moment <= now]
     return min(passed, default=None)
 
 

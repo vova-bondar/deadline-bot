@@ -21,6 +21,7 @@ class User:
     timezone: str = "Europe/Moscow"
     morning_at: time | None = time(8, 0)
     last_morning: date | None = None
+    muted: frozenset[timedelta] = frozenset()
 
     @property
     def tz(self) -> ZoneInfo:

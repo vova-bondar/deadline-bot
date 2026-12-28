@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS users (
     chat_id INTEGER PRIMARY KEY,
     timezone TEXT NOT NULL,
     morning_at TEXT DEFAULT '08:00',
-    last_morning TEXT
+    last_morning TEXT,
+    muted_hours TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS deadlines (
@@ -47,10 +48,14 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 );
 """
 
-USER_COLUMNS = "chat_id, timezone, morning_at, last_morning"
+USER_COLUMNS = "chat_id, timezone, morning_at, last_morning, muted_hours"
 
 ADDED_COLUMNS = {
-    "users": {"morning_at": "TEXT DEFAULT '08:00'", "last_morning": "TEXT"},
+    "users": {
+        "morning_at": "TEXT DEFAULT '08:00'",
+        "last_morning": "TEXT",
+        "muted_hours": "TEXT NOT NULL DEFAULT ''",
+    },
     "deadlines": {"external_id": "TEXT"},
 }
 
@@ -86,6 +91,9 @@ def row_to_user(row: aiosqlite.Row) -> User:
         timezone=row["timezone"],
         morning_at=time.fromisoformat(morning_at) if morning_at else None,
         last_morning=date.fromisoformat(last_morning) if last_morning else None,
+        muted=frozenset(
+            timedelta(hours=int(hours)) for hours in row["muted_hours"].split(",") if hours
+        ),
     )
 
 
@@ -154,14 +162,16 @@ class Storage:
 
     async def save_user(self, user: User) -> None:
         await self.db.execute(
-            f"INSERT INTO users ({USER_COLUMNS}) VALUES (?, ?, ?, ?) "
+            f"INSERT INTO users ({USER_COLUMNS}) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT (chat_id) DO UPDATE SET timezone = excluded.timezone, "
-            "morning_at = excluded.morning_at, last_morning = excluded.last_morning",
+            "morning_at = excluded.morning_at, last_morning = excluded.last_morning, "
+            "muted_hours = excluded.muted_hours",
             (
                 user.chat_id,
                 user.timezone,
                 user.morning_at.strftime("%H:%M") if user.morning_at else None,
                 user.last_morning.isoformat() if user.last_morning else None,
+                ",".join(str(int(offset.total_seconds() // 3600)) for offset in sorted(user.muted)),
             ),
         )
         await self.db.commit()
