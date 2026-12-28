@@ -13,9 +13,15 @@ class FakeMessage:
     answers: list[str] = field(default_factory=list)
     markups: list = field(default_factory=list)
 
+    documents: list = field(default_factory=list)
+
     async def answer(self, text: str, reply_markup=None, **kwargs) -> None:
         self.answers.append(text)
         self.markups.append(reply_markup)
+
+    async def answer_document(self, document, caption: str = "", **kwargs) -> None:
+        self.documents.append(document)
+        self.answers.append(caption)
 
 
 @dataclass

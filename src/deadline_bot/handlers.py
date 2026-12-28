@@ -5,7 +5,13 @@ from io import BytesIO
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from deadline_bot.commands import (
     ADD_USAGE,
@@ -18,6 +24,7 @@ from deadline_bot.commands import (
     parse_timezone,
 )
 from deadline_bot.config import Settings
+from deadline_bot.export import export_calendar
 from deadline_bot.formatting import format_deadline, format_list
 from deadline_bot.ical import CalendarError
 from deadline_bot.importer import (
@@ -60,6 +67,7 @@ HELP_TEXT = (
     "/delete 3 — удалить дедлайн №3\n"
     "/edit 3 срок пт 18:00 — перенести срок\n"
     "/morning 8:30 — время утренней сводки, /morning выкл — отключить\n"
+    "/export — выгрузить дедлайны в календарь (.ics)\n"
     "/settings — мои настройки, /timezone Новосибирск — сменить часовой пояс\n"
     "/mute 3д и /unmute 3д — выключить и включить напоминание (3д, 1д, 6ч, 3ч)\n"
     "/import ссылка — загрузить календарь .ics, файл можно просто прислать в чат\n"
@@ -374,3 +382,18 @@ async def mute(message: Message, command: CommandObject, db: Storage, settings: 
 @router.message(Command("unmute"))
 async def unmute(message: Message, command: CommandObject, db: Storage, settings: Settings) -> None:
     await change_muted(message, command.args, db, settings, mute=False)
+
+
+@router.message(Command("export"))
+async def export(message: Message, db: Storage, settings: Settings, clock: Clock) -> None:
+    user = await ensure_user(db, message.chat.id, settings)
+    now = clock()
+    deadlines = await db.upcoming(user.chat_id, now, limit=1000)
+    if not deadlines:
+        await message.answer("Выгружать нечего: будущих дедлайнов нет.")
+        return
+    data = export_calendar(deadlines, now)
+    await message.answer_document(
+        BufferedInputFile(data, filename="deadlines.ics"),
+        caption=f"Дедлайнов в файле: {len(deadlines)}. Его можно открыть в любом календаре.",
+    )

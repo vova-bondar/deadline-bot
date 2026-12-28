@@ -17,6 +17,7 @@ BOT_COMMANDS = [
     BotCommand(command="week", description="Дедлайны на неделю"),
     BotCommand(command="import", description="Загрузить календарь .ics"),
     BotCommand(command="subscribe", description="Подписаться на календарь по ссылке"),
+    BotCommand(command="export", description="Выгрузить дедлайны в .ics"),
     BotCommand(command="settings", description="Настройки"),
     BotCommand(command="help", description="Подсказка"),
 ]
