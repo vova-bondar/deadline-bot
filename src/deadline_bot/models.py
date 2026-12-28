@@ -21,6 +21,7 @@ class User:
     timezone: str = "Europe/Moscow"
     morning_at: time | None = time(8, 0)
     last_morning: date | None = None
+    muted: frozenset[timedelta] = frozenset()
 
     @property
     def tz(self) -> ZoneInfo:
@@ -63,3 +64,15 @@ class Subscription:
     @property
     def import_prefix(self) -> str:
         return f"sub{self.id}:"
+
+
+@dataclass(frozen=True, slots=True)
+class DeadlineStats:
+    on_time: int
+    late: int
+    missed: int
+    upcoming: int
+
+    @property
+    def finished(self) -> int:
+        return self.on_time + self.late + self.missed

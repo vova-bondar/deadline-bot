@@ -19,11 +19,11 @@ SYNC_EVERY = timedelta(hours=6)
 async def send_due_reminders(db: Storage, send: Send, now: datetime) -> int:
     sent = 0
     for deadline in await db.reminder_candidates(now, HORIZON):
-        offset = current_reminder(deadline, now)
-        if offset is None or await db.was_reminded(deadline, offset):
-            continue
         user = await db.get_user(deadline.user_id)
         if user is None:
+            continue
+        offset = current_reminder(deadline, now, user.muted)
+        if offset is None or await db.was_reminded(deadline, offset):
             continue
         try:
             await send(user.chat_id, reminder_text(deadline, offset, user.tz))

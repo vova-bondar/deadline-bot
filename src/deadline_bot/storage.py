@@ -5,14 +5,15 @@ from typing import Self
 
 import aiosqlite
 
-from deadline_bot.models import Deadline, Priority, Source, Subscription, User
+from deadline_bot.models import Deadline, DeadlineStats, Priority, Source, Subscription, User
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     chat_id INTEGER PRIMARY KEY,
     timezone TEXT NOT NULL,
     morning_at TEXT DEFAULT '08:00',
-    last_morning TEXT
+    last_morning TEXT,
+    muted_hours TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS deadlines (
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS deadlines (
     priority TEXT NOT NULL,
     source TEXT NOT NULL,
     external_id TEXT,
+    done_at TEXT,
     done INTEGER NOT NULL DEFAULT 0
 );
 
@@ -47,11 +49,15 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 );
 """
 
-USER_COLUMNS = "chat_id, timezone, morning_at, last_morning"
+USER_COLUMNS = "chat_id, timezone, morning_at, last_morning, muted_hours"
 
 ADDED_COLUMNS = {
-    "users": {"morning_at": "TEXT DEFAULT '08:00'", "last_morning": "TEXT"},
-    "deadlines": {"external_id": "TEXT"},
+    "users": {
+        "morning_at": "TEXT DEFAULT '08:00'",
+        "last_morning": "TEXT",
+        "muted_hours": "TEXT NOT NULL DEFAULT ''",
+    },
+    "deadlines": {"external_id": "TEXT", "done_at": "TEXT"},
 }
 
 INDEXES_ON_ADDED_COLUMNS = (
@@ -86,6 +92,9 @@ def row_to_user(row: aiosqlite.Row) -> User:
         timezone=row["timezone"],
         morning_at=time.fromisoformat(morning_at) if morning_at else None,
         last_morning=date.fromisoformat(last_morning) if last_morning else None,
+        muted=frozenset(
+            timedelta(hours=int(hours)) for hours in row["muted_hours"].split(",") if hours
+        ),
     )
 
 
@@ -154,14 +163,16 @@ class Storage:
 
     async def save_user(self, user: User) -> None:
         await self.db.execute(
-            f"INSERT INTO users ({USER_COLUMNS}) VALUES (?, ?, ?, ?) "
+            f"INSERT INTO users ({USER_COLUMNS}) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT (chat_id) DO UPDATE SET timezone = excluded.timezone, "
-            "morning_at = excluded.morning_at, last_morning = excluded.last_morning",
+            "morning_at = excluded.morning_at, last_morning = excluded.last_morning, "
+            "muted_hours = excluded.muted_hours",
             (
                 user.chat_id,
                 user.timezone,
                 user.morning_at.strftime("%H:%M") if user.morning_at else None,
                 user.last_morning.isoformat() if user.last_morning else None,
+                ",".join(str(int(offset.total_seconds() // 3600)) for offset in sorted(user.muted)),
             ),
         )
         await self.db.commit()
@@ -378,3 +389,30 @@ class Storage:
         )
         await self.db.commit()
         return cursor.rowcount > 0
+
+    async def mark_done(self, deadline: Deadline, at: datetime) -> None:
+        deadline.done = True
+        await self.db.execute(
+            "UPDATE deadlines SET done = 1, done_at = ? WHERE id = ?",
+            (to_db_time(at), deadline.id),
+        )
+        await self.db.commit()
+
+    async def stats(self, user_id: int, since: datetime, now: datetime) -> DeadlineStats:
+        cursor = await self.db.execute(
+            "SELECT "
+            "SUM(done = 1 AND done_at <= due_at), "
+            "SUM(done = 1 AND (done_at IS NULL OR done_at > due_at)), "
+            "SUM(done = 0) "
+            "FROM deadlines WHERE user_id = ? AND due_at > ? AND due_at <= ?",
+            (user_id, to_db_time(since), to_db_time(now)),
+        )
+        on_time, late, missed = await cursor.fetchone()
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM deadlines WHERE user_id = ? AND done = 0 AND due_at > ?",
+            (user_id, to_db_time(now)),
+        )
+        (upcoming,) = await cursor.fetchone()
+        return DeadlineStats(
+            on_time=on_time or 0, late=late or 0, missed=missed or 0, upcoming=upcoming
+        )
