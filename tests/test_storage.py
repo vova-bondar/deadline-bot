@@ -74,3 +74,20 @@ def test_sqlite_path():
     assert sqlite_path("sqlite:///") == ":memory:"
     with pytest.raises(ValueError):
         sqlite_path("postgresql://localhost/db")
+
+
+def test_postgres_placeholders():
+    from deadline_bot.db import to_postgres
+
+    assert to_postgres("SELECT * FROM t WHERE a = ? AND b = ?") == (
+        "SELECT * FROM t WHERE a = $1 AND b = $2"
+    )
+
+
+def test_postgres_schema_uses_bigint():
+    from deadline_bot.storage import schema_for
+
+    schema = schema_for("postgres")
+    assert "BIGSERIAL PRIMARY KEY" in schema
+    assert "chat_id BIGINT PRIMARY KEY" in schema
+    assert "AUTOINCREMENT" not in schema

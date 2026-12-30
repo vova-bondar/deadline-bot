@@ -44,7 +44,8 @@ async def test_help_lists_commands():
     assert all(command in message.answers[0] for command in ("/add", "/list", "/week"))
 
 
-def test_dispatcher_has_dependencies(storage):
+def test_dispatcher_has_dependencies():
+    storage = object()
     dispatcher = build_dispatcher(storage, SETTINGS)
     assert dispatcher["db"] is storage
     assert dispatcher["settings"] is SETTINGS

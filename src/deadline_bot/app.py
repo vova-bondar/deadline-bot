@@ -9,7 +9,7 @@ from deadline_bot.config import Settings
 from deadline_bot.handlers import Clock, router
 from deadline_bot.importer import Fetch, fetch_url
 from deadline_bot.scheduler import run_background_jobs
-from deadline_bot.storage import Storage, sqlite_path
+from deadline_bot.storage import Storage, database_target
 
 BOT_COMMANDS = [
     BotCommand(command="add", description="Добавить дедлайн"),
@@ -38,7 +38,7 @@ def build_dispatcher(
 
 async def run(settings: Settings) -> None:
     bot = Bot(token=settings.require_token())
-    async with Storage(sqlite_path(settings.database_url)) as storage:
+    async with Storage(database_target(settings.database_url)) as storage:
         dispatcher = build_dispatcher(storage, settings)
         await bot.set_my_commands(BOT_COMMANDS)
 
