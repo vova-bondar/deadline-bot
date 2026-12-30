@@ -1,11 +1,12 @@
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
-import aiosqlite
-
+from deadline_bot.db import Database, connect, is_postgres_url
 from deadline_bot.models import Deadline, DeadlineStats, Priority, Source, Subscription, User
+
+Row = Any
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -81,11 +82,23 @@ def sqlite_path(database_url: str) -> str:
     return database_url.removeprefix(prefix) or ":memory:"
 
 
+def database_target(database_url: str) -> str:
+    return database_url if is_postgres_url(database_url) else sqlite_path(database_url)
+
+
+def schema_for(dialect: str) -> str:
+    if dialect != "postgres":
+        return SCHEMA
+    return SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY").replace(
+        "INTEGER", "BIGINT"
+    )
+
+
 def to_db_time(value: datetime) -> str:
     return value.astimezone(UTC).isoformat()
 
 
-def row_to_user(row: aiosqlite.Row) -> User:
+def row_to_user(row: Row) -> User:
     morning_at, last_morning = row["morning_at"], row["last_morning"]
     return User(
         chat_id=row["chat_id"],
@@ -98,7 +111,7 @@ def row_to_user(row: aiosqlite.Row) -> User:
     )
 
 
-def row_to_subscription(row: aiosqlite.Row) -> Subscription:
+def row_to_subscription(row: Row) -> Subscription:
     synced_at = row["synced_at"]
     return Subscription(
         id=row["id"],
@@ -109,7 +122,7 @@ def row_to_subscription(row: aiosqlite.Row) -> Subscription:
     )
 
 
-def row_to_deadline(row: aiosqlite.Row) -> Deadline:
+def row_to_deadline(row: Row) -> Deadline:
     return Deadline(
         id=row["id"],
         user_id=row["user_id"],
@@ -123,15 +136,13 @@ def row_to_deadline(row: aiosqlite.Row) -> Deadline:
 
 
 class Storage:
-    def __init__(self, path: str | Path) -> None:
-        self.path = str(path)
-        self._db: aiosqlite.Connection | None = None
+    def __init__(self, target: str | Path) -> None:
+        self.target = target
+        self._db: Database | None = None
 
     async def __aenter__(self) -> Self:
-        self._db = await aiosqlite.connect(self.path)
-        self._db.row_factory = aiosqlite.Row
-        await self._db.execute("PRAGMA foreign_keys = ON")
-        await self._db.executescript(SCHEMA)
+        self._db = await connect(self.target)
+        await self._db.executescript(schema_for(self._db.dialect))
         await self._add_missing_columns()
         await self._db.execute(INDEXES_ON_ADDED_COLUMNS)
         await self._db.commit()
@@ -149,14 +160,13 @@ class Storage:
 
     async def _add_missing_columns(self) -> None:
         for table, columns in ADDED_COLUMNS.items():
-            cursor = await self.db.execute(f"PRAGMA table_info({table})")
-            existing = {row["name"] for row in await cursor.fetchall()}
+            existing = await self.db.columns(table)
             for name, definition in columns.items():
                 if name not in existing:
                     await self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
     @property
-    def db(self) -> aiosqlite.Connection:
+    def db(self) -> Database:
         if self._db is None:
             raise RuntimeError("storage is not opened")
         return self._db
@@ -193,7 +203,7 @@ class Storage:
     async def add_deadline(self, deadline: Deadline) -> Deadline:
         cursor = await self.db.execute(
             "INSERT INTO deadlines (user_id, title, course, due_at, priority, source, done) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
             (
                 deadline.user_id,
                 deadline.title,
@@ -201,11 +211,12 @@ class Storage:
                 to_db_time(deadline.due_at),
                 deadline.priority,
                 deadline.source,
-                deadline.done,
+                int(deadline.done),
             ),
         )
+        row = await cursor.fetchone()
         await self.db.commit()
-        deadline.id = cursor.lastrowid
+        deadline.id = row["id"]
         return deadline
 
     async def get_deadline(self, deadline_id: int) -> Deadline | None:
@@ -233,16 +244,19 @@ class Storage:
                 deadline.course,
                 to_db_time(deadline.due_at),
                 deadline.priority,
-                deadline.done,
+                int(deadline.done),
                 deadline.id,
             ),
         )
         await self.db.commit()
 
     async def delete_deadline(self, deadline_id: int) -> bool:
-        cursor = await self.db.execute("DELETE FROM deadlines WHERE id = ?", (deadline_id,))
+        cursor = await self.db.execute(
+            "DELETE FROM deadlines WHERE id = ? RETURNING id", (deadline_id,)
+        )
+        deleted = await cursor.fetchone() is not None
         await self.db.commit()
-        return cursor.rowcount > 0
+        return deleted
 
     async def _pending(self, where: str, params: tuple) -> list[Deadline]:
         cursor = await self.db.execute(
@@ -286,8 +300,8 @@ class Storage:
 
     async def mark_reminded(self, deadline: Deadline, offset: timedelta, sent_at: datetime) -> None:
         await self.db.execute(
-            "INSERT OR IGNORE INTO sent_reminders (deadline_id, offset_seconds, due_at, sent_at) "
-            "VALUES (?, ?, ?, ?)",
+            "INSERT INTO sent_reminders (deadline_id, offset_seconds, due_at, sent_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
             (
                 deadline.id,
                 int(offset.total_seconds()),
@@ -352,7 +366,7 @@ class Storage:
         await self.db.execute(
             "INSERT INTO subscriptions (user_id, url, only_deadlines) VALUES (?, ?, ?) "
             "ON CONFLICT (user_id, url) DO UPDATE SET only_deadlines = excluded.only_deadlines",
-            (user_id, url, only_deadlines),
+            (user_id, url, int(only_deadlines)),
         )
         await self.db.commit()
         cursor = await self.db.execute(
@@ -385,10 +399,12 @@ class Storage:
 
     async def delete_subscription(self, user_id: int, subscription_id: int) -> bool:
         cursor = await self.db.execute(
-            "DELETE FROM subscriptions WHERE id = ? AND user_id = ?", (subscription_id, user_id)
+            "DELETE FROM subscriptions WHERE id = ? AND user_id = ? RETURNING id",
+            (subscription_id, user_id),
         )
+        deleted = await cursor.fetchone() is not None
         await self.db.commit()
-        return cursor.rowcount > 0
+        return deleted
 
     async def mark_done(self, deadline: Deadline, at: datetime) -> None:
         deadline.done = True
@@ -401,9 +417,9 @@ class Storage:
     async def stats(self, user_id: int, since: datetime, now: datetime) -> DeadlineStats:
         cursor = await self.db.execute(
             "SELECT "
-            "SUM(done = 1 AND done_at <= due_at), "
-            "SUM(done = 1 AND (done_at IS NULL OR done_at > due_at)), "
-            "SUM(done = 0) "
+            "SUM(CASE WHEN done = 1 AND done_at <= due_at THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN done = 1 AND (done_at IS NULL OR done_at > due_at) THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN done = 0 THEN 1 ELSE 0 END) "
             "FROM deadlines WHERE user_id = ? AND due_at > ? AND due_at <= ?",
             (user_id, to_db_time(since), to_db_time(now)),
         )
