@@ -42,7 +42,7 @@
 
 ## Этап 6. Инфраструктура и полировка
 - [x] 25. Слой хранилища для PostgreSQL (asyncpg) за тем же интерфейсом, выбор по DATABASE_URL.
-- [ ] 26. Dockerfile и docker-compose (бот + Postgres), Makefile.
+- [x] 26. Dockerfile и docker-compose (бот + Postgres), Makefile.
 - [ ] 27. Логирование, обработка ошибок Telegram API, graceful shutdown.
 - [ ] 28. Сквозные тесты сценариев на фейковом боте, покрытие.
 - [ ] 29. README: возможности, команды, скриншоты, архитектура, развёртывание на бесплатном хостинге.

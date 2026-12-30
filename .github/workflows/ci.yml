@@ -34,3 +34,13 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t deadline-bot .
+      - run: docker run --rm deadline-bot 2>&1 | grep "BOT_TOKEN is not set"
+      - run: docker compose config --quiet
+        env:
+          COMPOSE_FILE: docker-compose.yml
