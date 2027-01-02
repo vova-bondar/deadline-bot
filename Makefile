@@ -1,4 +1,4 @@
-.PHONY: install lint format test check run up down logs
+.PHONY: install lint format test coverage check run up down logs
 
 install:
 	pip install -e ".[dev]"
@@ -13,6 +13,9 @@ format:
 
 test:
 	pytest
+
+coverage:
+	pytest --cov=deadline_bot --cov-report=term-missing
 
 check: lint test
 

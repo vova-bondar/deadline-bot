@@ -2,6 +2,8 @@ import os
 
 import pytest
 
+from deadline_bot.app import build_dispatcher
+from deadline_bot.config import Settings
 from deadline_bot.models import User
 from deadline_bot.storage import Storage
 
@@ -32,3 +34,8 @@ async def storage(request, tmp_path):
     async with Storage(target) as opened:
         await opened.save_user(User(chat_id=1))
         yield opened
+
+
+@pytest.fixture(scope="session")
+def dispatcher():
+    return build_dispatcher(storage=None, settings=Settings(_env_file=None))
