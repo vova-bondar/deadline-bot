@@ -13,6 +13,14 @@ Send = Callable[[int, str], Awaitable[None]]
 log = logging.getLogger(__name__)
 
 HORIZON = max(REMINDER_OFFSETS)
+
+
+class RecipientGone(Exception):
+    def __init__(self, chat_id: int) -> None:
+        super().__init__(f"chat {chat_id} blocked the bot")
+        self.chat_id = chat_id
+
+
 SYNC_EVERY = timedelta(hours=6)
 
 
@@ -27,6 +35,10 @@ async def send_due_reminders(db: Storage, send: Send, now: datetime) -> int:
             continue
         try:
             await send(user.chat_id, reminder_text(deadline, offset, user.tz))
+        except RecipientGone:
+            log.info("chat %s blocked the bot, reminder %s dropped", user.chat_id, deadline.id)
+            await db.mark_reminded(deadline, offset, now)
+            continue
         except Exception:
             log.exception("failed to send reminder for deadline %s", deadline.id)
             continue
@@ -48,6 +60,11 @@ async def send_morning_summaries(db: Storage, send: Send, now: datetime) -> int:
                     user.chat_id,
                     format_list("Доброе утро! На этой неделе", deadlines, user.tz, now),
                 )
+            except RecipientGone:
+                log.info("chat %s blocked the bot, morning summary turned off", user.chat_id)
+                user.morning_at = None
+                await db.save_user(user)
+                continue
             except Exception:
                 log.exception("failed to send morning summary to %s", user.chat_id)
                 continue
@@ -77,10 +94,16 @@ async def run_background_jobs(
     interval: timedelta = timedelta(minutes=1),
 ) -> None:
     while True:
-        now = clock()
-        await sync_subscriptions(db, fetch, now)
-        sent = await send_due_reminders(db, send, now)
-        sent += await send_morning_summaries(db, send, now)
-        if sent:
-            log.info("sent %d messages", sent)
+        try:
+            await run_once(db, send, fetch, clock())
+        except Exception:
+            log.exception("background jobs failed, retrying in %s", interval)
         await asyncio.sleep(interval.total_seconds())
+
+
+async def run_once(db: Storage, send: Send, fetch: Fetch, now: datetime) -> None:
+    await sync_subscriptions(db, fetch, now)
+    sent = await send_due_reminders(db, send, now)
+    sent += await send_morning_summaries(db, send, now)
+    if sent:
+        log.info("sent %d messages", sent)

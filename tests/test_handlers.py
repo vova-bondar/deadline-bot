@@ -2,7 +2,6 @@ from datetime import UTC, datetime, timedelta
 
 from aiogram.filters import CommandObject
 
-from deadline_bot.app import build_dispatcher
 from deadline_bot.config import Settings
 from deadline_bot.handlers import (
     DeadlineAction,
@@ -44,11 +43,9 @@ async def test_help_lists_commands():
     assert all(command in message.answers[0] for command in ("/add", "/list", "/week"))
 
 
-def test_dispatcher_has_dependencies():
-    storage = object()
-    dispatcher = build_dispatcher(storage, SETTINGS)
-    assert dispatcher["db"] is storage
-    assert dispatcher["settings"] is SETTINGS
+def test_dispatcher_has_dependencies(dispatcher):
+    for key in ("db", "settings", "clock", "fetch"):
+        assert key in dispatcher.workflow_data
 
 
 NOW = datetime(2026, 12, 16, 18, 0, tzinfo=UTC)
