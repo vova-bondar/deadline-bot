@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     bot_token: SecretStr | None = None
     database_url: str = "sqlite:///deadlines.db"
     tz: str = "Europe/Moscow"
+    log_level: str = "INFO"
 
     @field_validator("tz")
     @classmethod

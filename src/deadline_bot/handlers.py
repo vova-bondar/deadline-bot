@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -8,6 +9,7 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.types import (
     BufferedInputFile,
     CallbackQuery,
+    ErrorEvent,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -41,6 +43,8 @@ from deadline_bot.storage import Storage
 Clock = Callable[[], datetime]
 
 router = Router()
+
+log = logging.getLogger(__name__)
 
 
 class DeadlineAction(CallbackData, prefix="deadline"):
@@ -425,3 +429,11 @@ async def stats_command(message: Message, db: Storage, settings: Settings, clock
     now = clock()
     stats = await db.stats(user.chat_id, now - timedelta(days=30), now)
     await message.answer(stats_text(stats))
+
+
+@router.errors()
+async def on_error(event: ErrorEvent) -> None:
+    log.exception("failed to handle update %s", event.update.update_id, exc_info=event.exception)
+    message = event.update.message
+    if message is not None:
+        await message.answer("Что-то пошло не так. Попробуй ещё раз чуть позже.")
